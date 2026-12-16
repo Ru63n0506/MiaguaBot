@@ -8,6 +8,7 @@ import urllib.parse
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import uuid;
+import unicodedata
 
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
 
@@ -20,14 +21,20 @@ def generar_id_venta(fecha=None):
 
     return f"{fecha_texto}-{sufijo}"
 
+def normalizar_nombre(texto):
+    texto = " ".join(str(texto).strip().split()).lower()
+    texto = unicodedata.normalize("NFKD", texto)
+    return "".join(c for c in texto if not unicodedata.combining(c))
+
 import gspread
 from google.oauth2.service_account import Credentials
 
-from telegram import Update, ReplyKeyboardMarkup
+from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import (
     Application,
     CommandHandler,
     MessageHandler,
+    CallbackQueryHandler,
     ContextTypes,
     TypeHandler,
     filters
@@ -87,9 +94,16 @@ credenciales = Credentials.from_service_account_info(
 
 cliente_sheets = gspread.authorize(credenciales)
 
-hoja = cliente_sheets.open(
-    "Miagua - Registro de Ventas"
-).worksheet("Ventas")
+libro = cliente_sheets.open("Miagua - Registro de Ventas")
+
+hoja = libro.worksheet("Ventas")
+hoja_fiados = libro.worksheet("Fiados")
+hoja_abonos = libro.worksheet("Abonos")
+hoja_deudores = libro.worksheet("Deudores")
+
+COLS_FIADOS = ["ID","Fecha","Cliente","Garrafones","Total","Pagado","Estado","Vendedor"]
+COLS_ABONOS = ["Fecha","ID_Fiado","Cliente","Monto","Vendedor"]
+COLS_DEUDORES = ["Cliente","Deuda"]
 
 # ==========================================
 # Completar ID´s ventas
@@ -134,6 +148,159 @@ def completar_ids_ventas():
     print("Revisión de ID de ventas completada.")
 
 completar_ids_ventas()
+
+# ==========================================
+# 1.5 FUNCIONES DE FIADOS, ABONOS Y DEUDORES
+# ==========================================
+
+def normalizar_nombre(texto):
+    texto = " ".join(str(texto).strip().split()).lower()
+    texto = unicodedata.normalize("NFKD", texto)
+    return "".join(c for c in texto if not unicodedata.combining(c))
+
+
+def a_numero(valor):
+    """Convierte lo que devuelve Sheets ('40', '$40.00', '1,200.50') a float."""
+    if valor is None:
+        return 0.0
+    if isinstance(valor, (int, float)):
+        return float(valor)
+    texto = str(valor).strip().replace("$", "").replace(",", "").replace(" ", "")
+    if not texto:
+        return 0.0
+    return float(texto)
+
+
+def sumar_deuda(cliente, monto):
+    monto = round(float(monto), 2)
+    filas = hoja_deudores.get_all_values()
+    objetivo = normalizar_nombre(cliente)
+
+    for indice, fila in enumerate(filas[1:], start=2):
+        nombre_hoja = fila[0] if len(fila) > 0 else ""
+        if normalizar_nombre(nombre_hoja) == objetivo:
+            deuda_actual = a_numero(fila[1]) if len(fila) > 1 else 0.0
+            hoja_deudores.update_cell(indice, 2, round(deuda_actual + monto, 2))
+            return
+
+    hoja_deudores.append_row([cliente, monto])
+
+
+def restar_deuda(cliente, monto):
+    monto = round(float(monto), 2)
+    filas = hoja_deudores.get_all_values()
+    objetivo = normalizar_nombre(cliente)
+
+    for indice, fila in enumerate(filas[1:], start=2):
+        nombre_hoja = fila[0] if len(fila) > 0 else ""
+        if normalizar_nombre(nombre_hoja) == objetivo:
+            deuda_actual = a_numero(fila[1]) if len(fila) > 1 else 0.0
+            nueva_deuda = round(deuda_actual - monto, 2)
+
+            if nueva_deuda <= 0.005:
+                hoja_deudores.delete_rows(indice)
+            else:
+                hoja_deudores.update_cell(indice, 2, nueva_deuda)
+            return
+
+
+def crear_fiado(id_venta, fecha, cliente, garrafones, total, vendedor):
+    total = round(float(total), 2)
+
+    if total <= 0:
+        raise ValueError("El total del fiado debe ser mayor a $0.")
+
+    garrafones = int(garrafones)
+
+    hoja_fiados.append_row([
+        id_venta,
+        fecha,
+        cliente,
+        garrafones,
+        total,
+        0,
+        "ACTIVO",
+        vendedor
+    ])
+
+    sumar_deuda(cliente, total)
+
+    return {
+        "id": id_venta,
+        "cliente": cliente,
+        "garrafones": garrafones,
+        "total": total,
+        "pagado": 0.0,
+        "restante": total,
+        "estado": "ACTIVO"
+    }
+
+
+def registrar_abono(id_fiado, monto, vendedor):
+    monto = round(float(monto), 2)
+
+    if monto <= 0:
+        return {"ok": False, "error": "El abono debe ser mayor a $0."}
+
+    filas = hoja_fiados.get_all_values()
+    fila_fiado = None
+    indice_fiado = None
+
+    for indice, fila in enumerate(filas[1:], start=2):
+        fila = list(fila) + [""] * (8 - len(fila))
+        if fila[0].strip() == str(id_fiado).strip():
+            fila_fiado = fila
+            indice_fiado = indice
+            break
+
+    if fila_fiado is None:
+        return {"ok": False, "error": "No se encontró ese fiado."}
+
+    estado = fila_fiado[6].strip().upper()
+    if estado != "ACTIVO":
+        return {"ok": False, "error": "Ese fiado ya está saldado."}
+
+    cliente = fila_fiado[2].strip()
+    total = round(a_numero(fila_fiado[4]), 2)
+    pagado = round(a_numero(fila_fiado[5]), 2)
+    restante = round(total - pagado, 2)
+
+    if monto > restante + 0.005:
+        return {
+            "ok": False,
+            "error": f"El abono (${monto:.2f}) excede lo que falta (${restante:.2f})."
+        }
+
+    nuevo_pagado = round(pagado + monto, 2)
+    nuevo_restante = round(total - nuevo_pagado, 2)
+    nuevo_estado = "SALDADO" if nuevo_restante <= 0.005 else "ACTIVO"
+
+    # Columnas F (Pagado) y G (Estado) de esa fila, en una sola llamada
+    hoja_fiados.update(
+        range_name=f"F{indice_fiado}:G{indice_fiado}",
+        values=[[nuevo_pagado, nuevo_estado]]
+    )
+
+    ahora = datetime.now(ZONA_HORARIA)
+    hoja_abonos.append_row([
+        ahora.strftime("%d/%m/%Y %H:%M:%S"),
+        id_fiado,
+        cliente,
+        monto,
+        vendedor
+    ])
+
+    restar_deuda(cliente, monto)
+
+    return {
+        "ok": True,
+        "cliente": cliente,
+        "monto": monto,
+        "total": total,
+        "pagado": nuevo_pagado,
+        "restante": nuevo_restante,
+        "estado": nuevo_estado
+    }
 
 # ==========================================
 # 2. CONFIGURACIÓN DEL BOT
@@ -231,8 +398,8 @@ async def send_welcome(
 
     teclado = [
         ["Registrar Venta", "Consultar Ventas"],
-        ["Corte del Día", "Corte de otro día"],
-        ["Clientes"]
+        ["Fiados", "Corte del Día"],
+        ["Corte de otro día", "Clientes"]
     ]
 
     menu = ReplyKeyboardMarkup(
@@ -494,12 +661,19 @@ async def manejar_texto(
     mensaje = update.effective_message
     texto = mensaje.text.strip()
 
+    # Si el vendedor pulsa un botón del menú, se cancelan los modos temporales
+    if texto in BOTONES_MENU:
+        context.user_data["esperando_venta"] = False
+        context.user_data["esperando_abono"] = False
+        context.user_data["esperando_fecha_corte"] = False
+
     # Si el usuario está seleccionando una fecha para el corte
     if (
     context.user_data.get("esperando_fecha_corte")
     and texto not in [
         "Registrar Venta",
         "Consultar Ventas",
+        "Fiados",
         "Corte del Día",
         "Corte de otro día",
         "Clientes"
@@ -531,8 +705,68 @@ async def manejar_texto(
         )
         return
 
+    # Si el usuario está escribiendo el monto de un abono
+    if context.user_data.get("esperando_abono"):
+
+        if texto in BOTONES_MENU:
+            context.user_data["esperando_abono"] = False
+            # cae al flujo normal del menú
+
+        else:
+            try:
+                monto = float(
+                    texto.replace("$", "").replace(",", "").strip()
+                )
+            except ValueError:
+                await mensaje.reply_text(
+                    "Monto inválido.\n\n"
+                    "Escribe solo el número. Ejemplo: 15 o 15.50"
+                )
+                return
+
+            usuario = update.effective_user
+            nombre_vendedor = VENDEDORES.get(usuario.id) if usuario else None
+
+            if not nombre_vendedor:
+                await mensaje.reply_text(
+                    "No tienes un vendedor asignado. "
+                    "Contacta al administrador."
+                )
+                return
+
+            id_fiado = context.user_data["esperando_abono"]
+            resultado = registrar_abono(id_fiado, monto, nombre_vendedor)
+            context.user_data["esperando_abono"] = False
+
+            if not resultado["ok"]:
+                await mensaje.reply_text(f"❌ {resultado['error']}")
+                return
+
+            respuesta = (
+                "✅ Abono registrado\n\n"
+                f"Cliente: {resultado['cliente']}\n"
+                f"Abono: ${resultado['monto']:.2f}\n"
+                f"Pagado: ${resultado['pagado']:.2f} de ${resultado['total']:.2f}\n"
+                f"Restante: ${resultado['restante']:.2f}\n"
+                f"Estado: {resultado['estado']}"
+            )
+
+            if resultado["estado"] == "SALDADO":
+                respuesta += "\n\n🎉 El fiado quedó SALDADO."
+
+            await mensaje.reply_text(respuesta)
+            return
+
     # Si el usuario está registrando una venta
     if context.user_data.get("esperando_venta"):
+
+        if context.user_data.get("venta_pendiente"):
+            context.user_data["esperando_venta"] = False
+            await mensaje.reply_text(
+                "⚠️ Antes de registrar otra venta, responde si la "
+                "venta anterior es fiada (botones Sí / No)."
+            )
+            return
 
         try:
             cantidad_texto, resto = texto.split(maxsplit=1)
@@ -575,11 +809,12 @@ async def manejar_texto(
 
         # Generar fecha e ID de la venta
         fecha_venta = datetime.now(ZONA_HORARIA)
+        fecha_texto = fecha_venta.strftime("%d/%m/%Y %H:%M:%S")
         id_venta = generar_id_venta(fecha_venta)
 
         # Guardar la venta en Google Sheets
         hoja.append_row([
-            fecha_venta.strftime("%d/%m/%Y %H:%M:%S"),
+            fecha_texto,
             nombre_cliente,
             cantidad,
             total,
@@ -589,11 +824,27 @@ async def manejar_texto(
 
         context.user_data["esperando_venta"] = False
 
+        # Dejar la venta en espera de que el vendedor decida si es fiado
+        context.user_data["venta_pendiente"] = {
+            "id": id_venta,
+            "fecha": fecha_texto,
+            "cliente": nombre_cliente,
+            "cantidad": cantidad,
+            "total": total,
+            "vendedor": nombre_vendedor
+        }
+
+        botones = InlineKeyboardMarkup([[
+            InlineKeyboardButton("Sí", callback_data="fiado_si"),
+            InlineKeyboardButton("No", callback_data="fiado_no")
+        ]])
+
         await mensaje.reply_text(
-            "¡Venta registrada!\n\n"
+            "Venta guardada. ¿Esta venta es fiada?\n\n"
             f"Garrafones: {cantidad}\n"
             f"Cliente: {nombre_cliente}\n"
-            f"Total: ${total:.2f}"
+            f"Total: ${total:.2f}",
+            reply_markup=botones
         )
 
         return
@@ -627,6 +878,302 @@ async def manejar_texto(
     if texto == "Clientes":
         await consultar_clientes(update, context)
         return
+
+    if texto == "Fiados":
+        await menu_fiados(update, context)
+        return
+
+# ==========================================
+# 5.5 BOTONES INLINE (CALLBACKS)
+# ==========================================
+
+async def manejar_boton(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    query = update.callback_query
+    if not query:
+        return
+
+    # Con esto se quita el "relojito" del botón en Telegram
+    await query.answer()
+
+    data = query.data or ""
+
+    # ---------- ¿La venta es fiada? ----------
+    if data in ("fiado_si", "fiado_no"):
+        pendiente = context.user_data.get("venta_pendiente")
+
+        if not pendiente:
+            await query.edit_message_text(
+                "⚠️ Esta venta ya expiró o ya fue procesada.\n"
+                "Si era fiado, regístrala de nuevo."
+            )
+            return
+
+        if data == "fiado_si":
+            total_fiado = round(float(pendiente["total"]), 2)
+
+            if total_fiado <= 0:
+                context.user_data.pop("venta_pendiente", None)
+                await query.edit_message_text(
+                    "⚠️ Esta venta es de $0, no se puede registrar como fiado.\n\n"
+                    "La venta quedó guardada como venta normal, sin deuda."
+                )
+                return
+
+            try:
+                fiado = crear_fiado(
+                    pendiente["id"],
+                    pendiente["fecha"],
+                    pendiente["cliente"],
+                    pendiente["cantidad"],
+                    pendiente["total"],
+                    pendiente["vendedor"]
+                )
+            except Exception as e:
+                print(f"Error al crear fiado: {e}")
+                await query.message.reply_text(
+                    "❌ No se pudo guardar el fiado. La venta sí quedó registrada.\n"
+                    "Avisa al administrador."
+                )
+                return
+
+            context.user_data.pop("venta_pendiente", None)
+
+            await query.edit_message_text(
+                "💳 ¡Fiado registrado!\n\n"
+                f"ID: {fiado['id']}\n"
+                f"Cliente: {fiado['cliente']}\n"
+                f"Garrafones: {fiado['garrafones']}\n"
+                f"Total: ${fiado['total']:.2f}\n"
+                "Estado: ACTIVO\n\n"
+                "La venta también quedó registrada."
+            )
+            return
+
+        # data == "fiado_no"
+        context.user_data.pop("venta_pendiente", None)
+
+        await query.edit_message_text(
+            "¡Venta registrada!\n\n"
+            f"Garrafones: {pendiente['cantidad']}\n"
+            f"Cliente: {pendiente['cliente']}\n"
+            f"Total: ${pendiente['total']:.2f}"
+        )
+        return
+
+    # ---------- Elegir un fiado y abonar ----------
+    if data.startswith("abonar:"):
+        id_fiado = data.split(":", 1)[1]
+
+        usuario = update.effective_user
+        if not usuario or usuario.id not in VENDEDORES:
+            await query.edit_message_text("⛔ No tienes un vendedor asignado.")
+            return
+
+        fiado = next((f for f in leer_fiados() if f["id"] == id_fiado), None)
+
+        if not fiado:
+            await query.edit_message_text("No se encontró ese fiado.")
+            return
+
+        if fiado["estado"] != "ACTIVO":
+            await query.edit_message_text("Ese fiado ya está saldado.")
+            return
+
+        restante = fiado["total"] - fiado["pagado"]
+        context.user_data["esperando_abono"] = id_fiado
+
+        await query.edit_message_text(
+            "💳 ABONO A FIADO\n\n"
+            f"Cliente: {fiado['cliente']}\n"
+            f"Total: ${fiado['total']:.2f}\n"
+            f"Pagado: ${fiado['pagado']:.2f}\n"
+            f"Restante: ${restante:.2f}\n\n"
+            "Escribe el monto del abono.\n"
+            "Ejemplo: 15 o 15.50"
+        )
+        return
+
+    # ---------- Historial completo ----------
+    if data == "fiados_historial":
+        boton_volver = InlineKeyboardMarkup([[
+            InlineKeyboardButton("⬅️ Volver a activos", callback_data="fiados_activos")
+        ]])
+
+        fiados = leer_fiados()
+
+        if not fiados:
+            await query.edit_message_text(
+                "📜 HISTORIAL DE FIADOS\n\nTodavía no hay fiados registrados.",
+                reply_markup=boton_volver
+            )
+            return
+
+        partes = partir_texto(texto_historial(fiados))
+        await query.edit_message_text(partes[0], reply_markup=boton_volver)
+
+        for parte in partes[1:]:
+            await query.message.reply_text(parte)
+
+        return
+
+    # ---------- Volver a activos ----------
+    if data == "fiados_activos":
+        bloques = bloques_fiados_activos()
+        primer_texto, primer_teclado = bloques[0]
+
+        await query.edit_message_text(primer_texto, reply_markup=primer_teclado)
+
+        for texto_bloque, teclado in bloques[1:]:
+            await query.message.reply_text(texto_bloque, reply_markup=teclado)
+
+        return
+
+# ==========================================
+# 5.6 MENÚ DE FIADOS
+# ==========================================
+
+BOTONES_MENU = {
+    "Registrar Venta",
+    "Consultar Ventas",
+    "Fiados",
+    "Corte del Día",
+    "Corte de otro día",
+    "Clientes",
+}
+
+def leer_fiados():
+    filas = hoja_fiados.get_all_values()
+    fiados = []
+
+    for fila in filas[1:]:
+        fila = list(fila) + [""] * (8 - len(fila))
+        if not fila[0].strip():
+            continue
+
+        fiados.append({
+            "id": fila[0].strip(),
+            "fecha": fila[1].strip(),
+            "cliente": fila[2].strip(),
+            "garrafones": fila[3].strip(),
+            "total": a_numero(fila[4]),
+            "pagado": a_numero(fila[5]),
+            "estado": fila[6].strip().upper() or "ACTIVO",
+            "vendedor": fila[7].strip(),
+        })
+
+    return fiados
+
+def texto_lista_fiados(fiados):
+    lineas = []
+
+    for fiado in fiados:
+        restante = fiado["total"] - fiado["pagado"]
+        lineas.append(
+            f"🆔 {fiado['id']}\n"
+            f"👤 {fiado['cliente']}\n"
+            f"   💧 {fiado['garrafones']} garrafones\n"
+            f"   💰 Total: ${fiado['total']:.2f}\n"
+            f"   ✅ Pagado: ${fiado['pagado']:.2f}\n"
+            f"   ⏳ Restante: ${restante:.2f}\n"
+            f"   📅 {fiado['fecha']} · {fiado['vendedor']}\n"
+            "━━━━━━━━━━━━━━"
+        )
+
+    return "\n".join(lineas)
+
+def etiqueta_fiado(fiado):
+    restante = fiado["total"] - fiado["pagado"]
+    return f"{fiado['cliente'][:22]} · ${restante:.2f}"
+
+def teclado_fiados(fiados):
+    filas = []
+
+    for fiado in fiados:
+        filas.append([
+            InlineKeyboardButton(
+                etiqueta_fiado(fiado),
+                callback_data=f"abonar:{fiado['id']}"
+            )
+        ])
+
+    filas.append([
+        InlineKeyboardButton("📜 Historial", callback_data="fiados_historial")
+    ])
+
+    return InlineKeyboardMarkup(filas)
+
+
+def bloques_fiados_activos():
+    """Devuelve [(texto, teclado)] en bloques de 8 para no pasar el límite de Telegram."""
+    activos = [f for f in leer_fiados() if f["estado"] == "ACTIVO"]
+
+    if not activos:
+        return [(
+            "💳 FIADOS\n\nNo hay fiados activos.",
+            InlineKeyboardMarkup([[
+                InlineKeyboardButton("📜 Historial", callback_data="fiados_historial")
+            ]])
+        )]
+
+    bloques = []
+    tamano = 8
+
+    for inicio in range(0, len(activos), tamano):
+        parte = activos[inicio:inicio + tamano]
+        titulo = (
+            "💳 FIADOS ACTIVOS\n\n"
+            if inicio == 0
+            else "💳 FIADOS ACTIVOS (continuación)\n\n"
+        )
+        bloques.append((titulo + texto_lista_fiados(parte), teclado_fiados(parte)))
+
+    return bloques
+
+
+def texto_historial(fiados):
+    lineas = ["📜 HISTORIAL DE FIADOS\n"]
+
+    for fiado in fiados:
+        restante = fiado["total"] - fiado["pagado"]
+        lineas.append(
+            f"🆔 {fiado['id']}\n"
+            f"👤 {fiado['cliente']}\n"
+            f"   💰 ${fiado['pagado']:.2f} pagado de ${fiado['total']:.2f}\n"
+            f"   📌 {fiado['estado']} · restante ${restante:.2f}\n"
+            f"   📅 {fiado['fecha']} · {fiado['vendedor']}\n"
+            "━━━━━━━━━━━━━━"
+        )
+
+    return "\n".join(lineas)
+
+
+def partir_texto(texto, limite=3500):
+    """Parte un texto largo en pedazos para respetar el límite de 4096 de Telegram."""
+    partes = []
+    actual = ""
+
+    for linea in texto.split("\n"):
+        if actual and len(actual) + len(linea) + 1 > limite:
+            partes.append(actual)
+            actual = linea
+        else:
+            actual = f"{actual}\n{linea}" if actual else linea
+
+    if actual:
+        partes.append(actual)
+
+    return partes
+
+
+async def menu_fiados(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    mensaje = update.effective_message
+    context.user_data["esperando_abono"] = False
+
+    for texto_bloque, teclado in bloques_fiados_activos():
+        await mensaje.reply_text(texto_bloque, reply_markup=teclado)
 
 # ==========================================
 # 6. INICIALIZACIÓN DEL BOT
@@ -669,6 +1216,10 @@ def main():
             filters.TEXT & ~filters.COMMAND,
             manejar_texto
         )
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(manejar_boton)
     )
 
     print("MiaguaBot iniciado con webhooks")
