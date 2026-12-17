@@ -1,6 +1,7 @@
 .venv/
 .env
 __pycache__/
+AGENTS.md
 
 # Credenciales privadas de Google
 *.json

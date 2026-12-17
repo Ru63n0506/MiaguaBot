@@ -397,9 +397,10 @@ async def send_welcome(
 ):
 
     teclado = [
-        ["Registrar Venta", "Consultar Ventas"],
-        ["Fiados", "Corte del Día"],
-        ["Corte de otro día", "Clientes"]
+        ["Registrar Venta", "Registrar Fiado"],
+        ["Consultar Ventas", "Ver Fiados"],
+        ["Corte del Día", "Corte de otro día"],
+        ["Clientes"]
     ]
 
     menu = ReplyKeyboardMarkup(
@@ -664,20 +665,14 @@ async def manejar_texto(
     # Si el vendedor pulsa un botón del menú, se cancelan los modos temporales
     if texto in BOTONES_MENU:
         context.user_data["esperando_venta"] = False
+        context.user_data["esperando_fiado"] = False
         context.user_data["esperando_abono"] = False
         context.user_data["esperando_fecha_corte"] = False
 
     # Si el usuario está seleccionando una fecha para el corte
     if (
-    context.user_data.get("esperando_fecha_corte")
-    and texto not in [
-        "Registrar Venta",
-        "Consultar Ventas",
-        "Fiados",
-        "Corte del Día",
-        "Corte de otro día",
-        "Clientes"
-    ]
+        context.user_data.get("esperando_fecha_corte")
+        and texto not in BOTONES_MENU
     ):
 
         try:
@@ -757,16 +752,12 @@ async def manejar_texto(
             await mensaje.reply_text(respuesta)
             return
 
-    # Si el usuario está registrando una venta
-    if context.user_data.get("esperando_venta"):
-
-        if context.user_data.get("venta_pendiente"):
-            context.user_data["esperando_venta"] = False
-            await mensaje.reply_text(
-                "⚠️ Antes de registrar otra venta, responde si la "
-                "venta anterior es fiada (botones Sí / No)."
-            )
-            return
+    # Si el usuario está registrando una venta o un fiado
+    if (
+        context.user_data.get("esperando_venta")
+        or context.user_data.get("esperando_fiado")
+    ):
+        es_fiado = bool(context.user_data.get("esperando_fiado"))
 
         try:
             cantidad_texto, resto = texto.split(maxsplit=1)
@@ -796,6 +787,10 @@ async def manejar_texto(
             )
             return
 
+        if es_fiado and total <= 0:
+            await mensaje.reply_text("El total del fiado debe ser mayor a $0.")
+            return
+
         usuario = update.effective_user
 
         if not usuario or usuario.id not in VENDEDORES:
@@ -823,41 +818,71 @@ async def manejar_texto(
         ])
 
         context.user_data["esperando_venta"] = False
+        context.user_data["esperando_fiado"] = False
 
-        # Dejar la venta en espera de que el vendedor decida si es fiado
-        context.user_data["venta_pendiente"] = {
-            "id": id_venta,
-            "fecha": fecha_texto,
-            "cliente": nombre_cliente,
-            "cantidad": cantidad,
-            "total": total,
-            "vendedor": nombre_vendedor
-        }
+        if es_fiado:
+            try:
+                fiado = crear_fiado(
+                    id_venta,
+                    fecha_texto,
+                    nombre_cliente,
+                    cantidad,
+                    total,
+                    nombre_vendedor
+                )
+            except Exception as e:
+                print(f"Error al crear fiado: {e}")
+                await mensaje.reply_text(
+                    "❌ No se pudo guardar el fiado. La venta sí quedó registrada.\n"
+                    "Avisa al administrador."
+                )
+                return
 
-        botones = InlineKeyboardMarkup([[
-            InlineKeyboardButton("Sí", callback_data="fiado_si"),
-            InlineKeyboardButton("No", callback_data="fiado_no")
-        ]])
-
-        await mensaje.reply_text(
-            "Venta guardada. ¿Esta venta es fiada?\n\n"
-            f"Garrafones: {cantidad}\n"
-            f"Cliente: {nombre_cliente}\n"
-            f"Total: ${total:.2f}",
-            reply_markup=botones
-        )
+            await mensaje.reply_text(
+                "💳 ¡Fiado registrado!\n\n"
+                f"ID: {fiado['id']}\n"
+                f"Cliente: {fiado['cliente']}\n"
+                f"Garrafones: {fiado['garrafones']}\n"
+                f"Total: ${fiado['total']:.2f}\n"
+                "Estado: ACTIVO\n\n"
+                "La venta también quedó registrada."
+            )
+        else:
+            await mensaje.reply_text(
+                "✅ ¡Venta registrada!\n\n"
+                f"Garrafones: {cantidad}\n"
+                f"Cliente: {nombre_cliente}\n"
+                f"Total: ${total:.2f}"
+            )
 
         return
 
     # Selección de Registrar Venta
     if texto == "Registrar Venta":
-
         context.user_data["esperando_venta"] = True
+        context.user_data["esperando_fiado"] = False
 
         await mensaje.reply_text(
             "Registra una Venta\n\n"
+            "Escribe:\n"
+            "Garrafones Nombre del cliente Total\n\n"
+            "Ejemplo:\n"
+            "5 Juan Pérez 100"
         )
+        return
 
+    # Selección de Registrar Fiado
+    if texto == "Registrar Fiado":
+        context.user_data["esperando_fiado"] = True
+        context.user_data["esperando_venta"] = False
+
+        await mensaje.reply_text(
+            "Registra un Fiado\n\n"
+            "Escribe:\n"
+            "Garrafones Nombre del cliente Total\n\n"
+            "Ejemplo:\n"
+            "5 Juan Pérez 100"
+        )
         return
 
     # Selección de Consultar Ventas    
@@ -879,7 +904,7 @@ async def manejar_texto(
         await consultar_clientes(update, context)
         return
 
-    if texto == "Fiados":
+    if texto == "Ver Fiados":
         await menu_fiados(update, context)
         return
 
@@ -899,69 +924,6 @@ async def manejar_boton(
     await query.answer()
 
     data = query.data or ""
-
-    # ---------- ¿La venta es fiada? ----------
-    if data in ("fiado_si", "fiado_no"):
-        pendiente = context.user_data.get("venta_pendiente")
-
-        if not pendiente:
-            await query.edit_message_text(
-                "⚠️ Esta venta ya expiró o ya fue procesada.\n"
-                "Si era fiado, regístrala de nuevo."
-            )
-            return
-
-        if data == "fiado_si":
-            total_fiado = round(float(pendiente["total"]), 2)
-
-            if total_fiado <= 0:
-                context.user_data.pop("venta_pendiente", None)
-                await query.edit_message_text(
-                    "⚠️ Esta venta es de $0, no se puede registrar como fiado.\n\n"
-                    "La venta quedó guardada como venta normal, sin deuda."
-                )
-                return
-
-            try:
-                fiado = crear_fiado(
-                    pendiente["id"],
-                    pendiente["fecha"],
-                    pendiente["cliente"],
-                    pendiente["cantidad"],
-                    pendiente["total"],
-                    pendiente["vendedor"]
-                )
-            except Exception as e:
-                print(f"Error al crear fiado: {e}")
-                await query.message.reply_text(
-                    "❌ No se pudo guardar el fiado. La venta sí quedó registrada.\n"
-                    "Avisa al administrador."
-                )
-                return
-
-            context.user_data.pop("venta_pendiente", None)
-
-            await query.edit_message_text(
-                "💳 ¡Fiado registrado!\n\n"
-                f"ID: {fiado['id']}\n"
-                f"Cliente: {fiado['cliente']}\n"
-                f"Garrafones: {fiado['garrafones']}\n"
-                f"Total: ${fiado['total']:.2f}\n"
-                "Estado: ACTIVO\n\n"
-                "La venta también quedó registrada."
-            )
-            return
-
-        # data == "fiado_no"
-        context.user_data.pop("venta_pendiente", None)
-
-        await query.edit_message_text(
-            "¡Venta registrada!\n\n"
-            f"Garrafones: {pendiente['cantidad']}\n"
-            f"Cliente: {pendiente['cliente']}\n"
-            f"Total: ${pendiente['total']:.2f}"
-        )
-        return
 
     # ---------- Elegir un fiado y abonar ----------
     if data.startswith("abonar:"):
@@ -1037,8 +999,9 @@ async def manejar_boton(
 
 BOTONES_MENU = {
     "Registrar Venta",
+    "Registrar Fiado",
     "Consultar Ventas",
-    "Fiados",
+    "Ver Fiados",
     "Corte del Día",
     "Corte de otro día",
     "Clientes",
