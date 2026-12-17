@@ -398,7 +398,7 @@ async def send_welcome(
 
     teclado = [
         ["Registrar Venta", "Registrar Fiado"],
-        ["Consultar Ventas", "Ver Fiados"],
+        ["Consultar Ventas", "Consultar Fiados"],
         ["Corte del Día", "Corte de otro día"],
         ["Clientes"]
     ]
@@ -840,12 +840,9 @@ async def manejar_texto(
 
             await mensaje.reply_text(
                 "💳 ¡Fiado registrado!\n\n"
-                f"ID: {fiado['id']}\n"
                 f"Cliente: {fiado['cliente']}\n"
                 f"Garrafones: {fiado['garrafones']}\n"
-                f"Total: ${fiado['total']:.2f}\n"
-                "Estado: ACTIVO\n\n"
-                "La venta también quedó registrada."
+                f"Total: ${fiado['total']:.2f}"
             )
         else:
             await mensaje.reply_text(
@@ -904,7 +901,7 @@ async def manejar_texto(
         await consultar_clientes(update, context)
         return
 
-    if texto == "Ver Fiados":
+    if texto == "Consultar Fiados":
         await menu_fiados(update, context)
         return
 
@@ -1001,7 +998,7 @@ BOTONES_MENU = {
     "Registrar Venta",
     "Registrar Fiado",
     "Consultar Ventas",
-    "Ver Fiados",
+    "Consultar Fiados",
     "Corte del Día",
     "Corte de otro día",
     "Clientes",
