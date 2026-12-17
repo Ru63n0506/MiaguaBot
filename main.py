@@ -100,10 +100,12 @@ hoja = libro.worksheet("Ventas")
 hoja_fiados = libro.worksheet("Fiados")
 hoja_abonos = libro.worksheet("Abonos")
 hoja_deudores = libro.worksheet("Deudores")
+hoja_pedidos = libro.worksheet("Pedidos")
 
 COLS_FIADOS = ["ID","Fecha","Cliente","Garrafones","Total","Pagado","Estado","Vendedor"]
 COLS_ABONOS = ["Fecha","ID_Fiado","Cliente","Monto","Vendedor"]
 COLS_DEUDORES = ["Cliente","Deuda"]
+COLS_PEDIDOS = ["ID","Fecha","Cliente","Estado","Vendedor"]
 
 # ==========================================
 # Completar ID´s ventas
@@ -399,8 +401,8 @@ async def send_welcome(
     teclado = [
         ["Registrar Venta", "Registrar Fiado"],
         ["Consultar Ventas", "Consultar Fiados"],
+        ["Pedidos", "Clientes"],
         ["Corte del Día", "Corte de otro día"],
-        ["Clientes"]
     ]
 
     menu = ReplyKeyboardMarkup(
@@ -668,6 +670,7 @@ async def manejar_texto(
         context.user_data["esperando_fiado"] = False
         context.user_data["esperando_abono"] = False
         context.user_data["esperando_fecha_corte"] = False
+        context.user_data["esperando_pedido"] = False
 
     # Si el usuario está seleccionando una fecha para el corte
     if (
@@ -751,6 +754,37 @@ async def manejar_texto(
 
             await mensaje.reply_text(respuesta)
             return
+
+    # Si el usuario está registrando un pedido
+    if context.user_data.get("esperando_pedido"):
+        cliente = " ".join(texto.split())
+
+        if not cliente:
+            await mensaje.reply_text("Escribe el nombre del cliente.")
+            return
+
+        usuario = update.effective_user
+
+        if not usuario or usuario.id not in VENDEDORES:
+            context.user_data["esperando_pedido"] = False
+            await mensaje.reply_text(
+                "No tienes un vendedor asignado. "
+                "Contacta al administrador."
+            )
+            return
+
+        nombre_vendedor = VENDEDORES[usuario.id]
+        resultado = crear_pedido(cliente, nombre_vendedor)
+        context.user_data["esperando_pedido"] = False
+
+        if not resultado["ok"]:
+            await mensaje.reply_text(f"❌ {resultado['error']}")
+            return
+
+        await mensaje.reply_text(
+            "📦 ¡Pedido registrado!"
+        )
+        return
 
     # Si el usuario está registrando una venta o un fiado
     if (
@@ -893,6 +927,10 @@ async def manejar_texto(
         await menu_fiados(update, context)
         return
 
+    if texto == "Pedidos":
+        await menu_pedidos(update, context)
+        return
+
 # ==========================================
 # 5.5 BOTONES INLINE (CALLBACKS)
 # ==========================================
@@ -978,6 +1016,90 @@ async def manejar_boton(
 
         return
 
+        # ---------- Registrar pedido ----------
+    if data == "pedido_nuevo":
+        usuario = update.effective_user
+
+        if not usuario or usuario.id not in VENDEDORES:
+            await query.message.reply_text(
+                "⛔ Solo los vendedores autorizados pueden registrar pedidos."
+            )
+            return
+
+        context.user_data["esperando_venta"] = False
+        context.user_data["esperando_fiado"] = False
+        context.user_data["esperando_abono"] = False
+        context.user_data["esperando_fecha_corte"] = False
+        context.user_data["esperando_pedido"] = True
+
+        await query.edit_message_text(
+            "📦 REGISTRAR PEDIDO\n\n"
+            "Escribe el nombre del cliente."
+        )
+        return
+
+    # ---------- Marcar pedido como entregado ----------
+    if data.startswith("pedido_entregado:"):
+        id_pedido = data.split(":", 1)[1]
+        resultado = marcar_pedido_entregado(id_pedido)
+
+        if resultado["ok"]:
+            await query.message.reply_text(
+                f"✅ Pedido de {resultado['cliente']} marcado como ENTREGADO."
+            )
+        else:
+            await query.message.reply_text(f"⚠️ {resultado['error']}")
+
+        bloques = bloques_pedidos_pendientes()
+        primer_texto, primer_teclado = bloques[0]
+        await query.edit_message_text(primer_texto, reply_markup=primer_teclado)
+
+        for texto_bloque, teclado in bloques[1:]:
+            await query.message.reply_text(texto_bloque, reply_markup=teclado)
+        return
+
+    # ---------- Historial de pedidos entregados ----------
+    if data == "pedidos_historial":
+        boton_volver = InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "⬅️ Volver a pendientes",
+                callback_data="pedidos_pendientes"
+            )
+        ]])
+
+        entregados = [
+            p for p in leer_pedidos() if p["estado"] == "ENTREGADO"
+        ]
+
+        if not entregados:
+            await query.edit_message_text(
+                "📜 HISTORIAL DE PEDIDOS\n\n"
+                "Todavía no hay pedidos entregados.",
+                reply_markup=boton_volver
+            )
+            return
+
+        # Mostrar los más recientes primero
+        entregados.reverse()
+
+        partes = partir_texto(texto_historial_pedidos(entregados))
+        await query.edit_message_text(partes[0], reply_markup=boton_volver)
+
+        for parte in partes[1:]:
+            await query.message.reply_text(parte)
+        return
+
+    # ---------- Volver a pendientes ----------
+    if data == "pedidos_pendientes":
+        bloques = bloques_pedidos_pendientes()
+        primer_texto, primer_teclado = bloques[0]
+
+        await query.edit_message_text(primer_texto, reply_markup=primer_teclado)
+
+        for texto_bloque, teclado in bloques[1:]:
+            await query.message.reply_text(texto_bloque, reply_markup=teclado)
+        return
+
 # ==========================================
 # 5.6 MENÚ DE FIADOS
 # ==========================================
@@ -987,6 +1109,7 @@ BOTONES_MENU = {
     "Registrar Fiado",
     "Consultar Ventas",
     "Consultar Fiados",
+    "Pedidos",
     "Corte del Día",
     "Corte de otro día",
     "Clientes",
@@ -1121,6 +1244,172 @@ async def menu_fiados(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["esperando_abono"] = False
 
     for texto_bloque, teclado in bloques_fiados_activos():
+        await mensaje.reply_text(texto_bloque, reply_markup=teclado)
+
+def leer_pedidos():
+    filas = hoja_pedidos.get_all_values()
+    pedidos = []
+
+    for indice, fila in enumerate(filas[1:], start=2):
+        fila = list(fila) + [""] * (5 - len(fila))
+        if not fila[0].strip():
+            continue
+
+        pedidos.append({
+            "id": fila[0].strip(),
+            "fecha": fila[1].strip(),
+            "cliente": fila[2].strip(),
+            "estado": fila[3].strip().upper() or "PENDIENTE",
+            "vendedor": fila[4].strip(),
+            "fila": indice,
+        })
+
+    return pedidos
+
+def crear_pedido(cliente, vendedor):
+    cliente = " ".join(str(cliente).strip().split())
+
+    if not cliente:
+        return {"ok": False, "error": "Escribe el nombre del cliente."}
+
+    objetivo = normalizar_nombre(cliente)
+
+    for pedido in leer_pedidos():
+        if (
+            pedido["estado"] == "PENDIENTE"
+            and normalizar_nombre(pedido["cliente"]) == objetivo
+        ):
+            return {
+                "ok": False,
+                "error": "Ya hay un pedido pendiente para ese cliente."
+            }
+
+    fecha_pedido = datetime.now(ZONA_HORARIA)
+    fecha_texto = fecha_pedido.strftime("%d/%m/%Y %H:%M:%S")
+    id_pedido = generar_id_venta(fecha_pedido)
+
+    hoja_pedidos.append_row([
+        id_pedido,
+        fecha_texto,
+        cliente,
+        "PENDIENTE",
+        vendedor
+    ])
+
+    return {
+        "ok": True,
+        "id": id_pedido,
+        "fecha": fecha_texto,
+        "cliente": cliente,
+        "estado": "PENDIENTE",
+        "vendedor": vendedor
+    }
+
+def marcar_pedido_entregado(id_pedido):
+    for pedido in leer_pedidos():
+        if pedido["id"] == str(id_pedido).strip():
+            if pedido["estado"] != "PENDIENTE":
+                return {
+                    "ok": False,
+                    "error": "Ese pedido ya fue marcado como entregado."
+                }
+
+            hoja_pedidos.update_cell(pedido["fila"], 4, "ENTREGADO")
+
+            return {"ok": True, "cliente": pedido["cliente"]}
+
+    return {"ok": False, "error": "No se encontró ese pedido."}
+
+def texto_lista_pedidos(pedidos):
+    lineas = []
+
+    for pedido in pedidos:
+        lineas.append(
+            f"👤 {pedido['cliente']}\n"
+            f"📅 {pedido['fecha']}\n"
+            f"📝 Registrado por: {pedido['vendedor']}\n"
+            "━━━━━━━━━━━━━━"
+        )
+
+    return "\n".join(lineas)
+
+def etiqueta_pedido(pedido):
+    return f"✅ Entregado: {pedido['cliente'][:22]}"
+
+def teclado_pedidos(pedidos):
+    filas = []
+
+    for pedido in pedidos:
+        filas.append([
+            InlineKeyboardButton(
+                etiqueta_pedido(pedido),
+                callback_data=f"pedido_entregado:{pedido['id']}"
+            )
+        ])
+
+    filas.append([
+        InlineKeyboardButton("➕ Registrar pedido", callback_data="pedido_nuevo"),
+        InlineKeyboardButton("📜 Historial", callback_data="pedidos_historial")
+    ])
+
+    return InlineKeyboardMarkup(filas)
+
+def bloques_pedidos_pendientes():
+    pendientes = []
+    vistos = set()
+
+    for pedido in leer_pedidos():
+        if pedido["estado"] != "PENDIENTE":
+            continue
+
+        clave = normalizar_nombre(pedido["cliente"])
+        if clave in vistos:
+            continue
+
+        vistos.add(clave)
+        pendientes.append(pedido)
+
+    if not pendientes:
+        return [(
+            "📦 PEDIDOS PENDIENTES\n\nNo hay pedidos pendientes.",
+            teclado_pedidos([])
+        )]
+
+    bloques = []
+    tamano = 8
+
+    for inicio in range(0, len(pendientes), tamano):
+        parte = pendientes[inicio:inicio + tamano]
+        titulo = (
+            "📦 PEDIDOS PENDIENTES\n\n"
+            if inicio == 0
+            else "📦 PEDIDOS PENDIENTES (continuación)\n\n"
+        )
+        bloques.append(
+            (titulo + texto_lista_pedidos(parte), teclado_pedidos(parte))
+        )
+
+    return bloques
+
+def texto_historial_pedidos(pedidos):
+    lineas = ["📜 HISTORIAL DE PEDIDOS\n"]
+
+    for pedido in pedidos:
+        lineas.append(
+            f"👤 {pedido['cliente']}\n"
+            f"📅 {pedido['fecha']}\n"
+            f"📌 {pedido['estado']}\n"
+            f"📝 Registrado por: {pedido['vendedor']}\n"
+            "━━━━━━━━━━━━━━"
+        )
+
+    return "\n".join(lineas)
+
+async def menu_pedidos(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    mensaje = update.effective_message
+    context.user_data["esperando_pedido"] = False
+
+    for texto_bloque, teclado in bloques_pedidos_pendientes():
         await mensaje.reply_text(texto_bloque, reply_markup=teclado)
 
 # ==========================================
