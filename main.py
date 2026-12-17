@@ -859,13 +859,7 @@ async def manejar_texto(
         context.user_data["esperando_venta"] = True
         context.user_data["esperando_fiado"] = False
 
-        await mensaje.reply_text(
-            "Registra una Venta\n\n"
-            "Escribe:\n"
-            "Garrafones Nombre del cliente Total\n\n"
-            "Ejemplo:\n"
-            "5 Juan Pérez 100"
-        )
+        await mensaje.reply_text("Registra una venta")
         return
 
     # Selección de Registrar Fiado
@@ -873,13 +867,7 @@ async def manejar_texto(
         context.user_data["esperando_fiado"] = True
         context.user_data["esperando_venta"] = False
 
-        await mensaje.reply_text(
-            "Registra un Fiado\n\n"
-            "Escribe:\n"
-            "Garrafones Nombre del cliente Total\n\n"
-            "Ejemplo:\n"
-            "5 Juan Pérez 100"
-        )
+        await mensaje.reply_text("Registra un fiado")
         return
 
     # Selección de Consultar Ventas    
