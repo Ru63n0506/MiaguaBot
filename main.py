@@ -393,7 +393,6 @@ def texto_duplicado(duplicado, es_fiado):
         f"¿Estás seguro de registrar otro {tipo}?"
     )
 
-
 async def guardar_venta_o_fiado(
     mensaje,
     cantidad,
@@ -419,7 +418,7 @@ async def guardar_venta_o_fiado(
 
     if es_fiado:
         try:
-            fiado = crear_fiado(
+            crear_fiado(
                 id_venta,
                 fecha_texto,
                 nombre_cliente,
@@ -435,19 +434,9 @@ async def guardar_venta_o_fiado(
             )
             return
 
-        await mensaje.reply_text(
-            "💳 ¡Fiado registrado!\n\n"
-            f"Cliente: {fiado['cliente']}\n"
-            f"Garrafones: {fiado['garrafones']}\n"
-            f"Total: ${fiado['total']:.2f}"
-        )
+        await mensaje.reply_text("💳 ¡Fiado registrado!")
     else:
-        await mensaje.reply_text(
-            "✅ ¡Venta registrada!\n\n"
-            f"Garrafones: {cantidad}\n"
-            f"Cliente: {nombre_cliente}\n"
-            f"Total: ${total:.2f}"
-        )
+        await mensaje.reply_text("✅ ¡Venta registrada!")
 
 # ==========================================
 # 2. CONFIGURACIÓN DEL BOT
