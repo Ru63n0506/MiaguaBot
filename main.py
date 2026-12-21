@@ -111,6 +111,45 @@ COLS_PEDIDOS = ["ID","Fecha","Cliente","Estado","Vendedor"]
 # Completar ID´s ventas
 # ==========================================
 
+def completar_orden_pedidos():
+    registros = hoja_pedidos.get_all_values()
+
+    if len(registros) < 2:
+        print("Revisión de orden de pedidos: no hay pedidos.")
+        return
+
+    encabezado = list(registros[0]) + [""] * (6 - len(registros[0]))
+
+    if encabezado[5].strip().lower() != "orden":
+        hoja_pedidos.update_cell(1, 6, "Orden")
+
+    valores = []
+    siguiente = 1
+
+    for fila in registros[1:]:
+        fila = list(fila) + [""] * (6 - len(fila))
+        texto_orden = fila[5].strip()
+
+        if texto_orden:
+            try:
+                numero = int(float(texto_orden))
+                valores.append([numero])
+                siguiente = max(siguiente, numero + 1)
+                continue
+            except ValueError:
+                pass
+
+        valores.append([siguiente])
+        siguiente += 1
+
+    if valores:
+        hoja_pedidos.update(
+            range_name=f"F2:F{len(registros)}",
+            values=valores
+        )
+
+    print("Revisión de orden de pedidos completada.")
+
 def completar_ids_ventas():
     registros = hoja.get_all_values()
     ids_columna = []
@@ -150,6 +189,7 @@ def completar_ids_ventas():
     print("Revisión de ID de ventas completada.")
 
 completar_ids_ventas()
+completar_orden_pedidos()
 
 # ==========================================
 # 1.5 FUNCIONES DE FIADOS, ABONOS Y DEUDORES
@@ -1337,6 +1377,30 @@ async def manejar_boton(
 
     data = query.data or ""
 
+    # ---------- Mover pedido arriba / abajo ----------
+    if data.startswith("pedido_subir:") or data.startswith("pedido_bajar:"):
+        id_pedido = data.split(":", 1)[1]
+
+        if data.startswith("pedido_subir:"):
+            direccion = "arriba"
+        else:
+            direccion = "abajo"
+
+        resultado = mover_pedido(id_pedido, direccion)
+
+        if not resultado["ok"]:
+            await query.message.reply_text(f"⚠️ {resultado['error']}")
+            return
+
+        bloques = bloques_pedidos_pendientes()
+        primer_texto, primer_teclado = bloques[0]
+
+        await query.edit_message_text(primer_texto, reply_markup=primer_teclado)
+
+        for texto_bloque, teclado in bloques[1:]:
+            await query.message.reply_text(texto_bloque, reply_markup=teclado)
+        return
+
     # ---------- Cancelar edición ----------
     if data.startswith("editar_cancelar:"):
         context.user_data["editando"] = None
@@ -1733,9 +1797,14 @@ def leer_pedidos():
     pedidos = []
 
     for indice, fila in enumerate(filas[1:], start=2):
-        fila = list(fila) + [""] * (5 - len(fila))
+        fila = list(fila) + [""] * (6 - len(fila))
         if not fila[0].strip():
             continue
+
+        try:
+            orden = int(float(fila[5].strip()))
+        except ValueError:
+            orden = 0
 
         pedidos.append({
             "id": fila[0].strip(),
@@ -1743,10 +1812,35 @@ def leer_pedidos():
             "cliente": fila[2].strip(),
             "estado": fila[3].strip().upper() or "PENDIENTE",
             "vendedor": fila[4].strip(),
+            "orden": orden,
             "fila": indice,
         })
 
     return pedidos
+
+
+def filtrar_pendientes(pedidos):
+    pendientes = []
+    vistos = set()
+
+    for pedido in pedidos:
+        if pedido["estado"] != "PENDIENTE":
+            continue
+
+        clave = normalizar_nombre(pedido["cliente"])
+        if clave in vistos:
+            continue
+
+        vistos.add(clave)
+        pendientes.append(pedido)
+
+    pendientes.sort(key=lambda p: (p["orden"], p["fila"]))
+
+    return pendientes
+
+
+def pedidos_pendientes_ordenados():
+    return filtrar_pendientes(leer_pedidos())
 
 def crear_pedido(cliente, vendedor):
     cliente = " ".join(str(cliente).strip().split())
@@ -1755,8 +1849,9 @@ def crear_pedido(cliente, vendedor):
         return {"ok": False, "error": "Escribe el nombre del cliente."}
 
     objetivo = normalizar_nombre(cliente)
+    pedidos = leer_pedidos()
 
-    for pedido in leer_pedidos():
+    for pedido in pedidos:
         if (
             pedido["estado"] == "PENDIENTE"
             and normalizar_nombre(pedido["cliente"]) == objetivo
@@ -1770,12 +1865,15 @@ def crear_pedido(cliente, vendedor):
     fecha_texto = fecha_pedido.strftime("%d/%m/%Y %H:%M:%S")
     id_pedido = generar_id_venta(fecha_pedido)
 
+    siguiente_orden = max((p["orden"] for p in pedidos), default=0) + 1
+
     hoja_pedidos.append_row([
         id_pedido,
         fecha_texto,
         cliente,
         "PENDIENTE",
-        vendedor
+        vendedor,
+        siguiente_orden
     ])
 
     return {
@@ -1786,6 +1884,56 @@ def crear_pedido(cliente, vendedor):
         "estado": "PENDIENTE",
         "vendedor": vendedor
     }
+
+def mover_pedido(id_pedido, direccion):
+    todos = leer_pedidos()
+    pendientes = filtrar_pendientes(todos)
+
+    indice = next(
+        (i for i, p in enumerate(pendientes) if p["id"] == str(id_pedido).strip()),
+        None
+    )
+
+    if indice is None:
+        return {"ok": False, "error": "No se encontró ese pedido."}
+
+    if direccion == "arriba":
+        if indice == 0:
+            return {"ok": False, "error": "Ese pedido ya está primero."}
+        nuevo_indice = indice - 1
+    else:
+        if indice >= len(pendientes) - 1:
+            return {"ok": False, "error": "Ese pedido ya está al final."}
+        nuevo_indice = indice + 1
+
+    pendientes[indice], pendientes[nuevo_indice] = (
+        pendientes[nuevo_indice],
+        pendientes[indice]
+    )
+
+    orden_por_fila = {
+        pedido["fila"]: posicion
+        for posicion, pedido in enumerate(pendientes, start=1)
+    }
+
+    ultima_fila = max((p["fila"] for p in todos), default=1)
+    valores = []
+    siguiente = len(pendientes) + 1
+
+    for fila in range(2, ultima_fila + 1):
+        if fila in orden_por_fila:
+            valores.append([orden_por_fila[fila]])
+        else:
+            valores.append([siguiente])
+            siguiente += 1
+
+    if valores:
+        hoja_pedidos.update(
+            range_name=f"F2:F{ultima_fila}",
+            values=valores
+        )
+
+    return {"ok": True}
 
 def marcar_pedido_entregado(id_pedido):
     for pedido in leer_pedidos():
@@ -1816,18 +1964,42 @@ def texto_lista_pedidos(pedidos):
     return "\n".join(lineas)
 
 def etiqueta_pedido(pedido):
-    return f"✅ Entregado: {pedido['cliente'][:22]}"
+    return f"✅ Entregado: {pedido['cliente'][:16]}"
 
-def teclado_pedidos(pedidos):
+
+def teclado_pedidos(pedidos, inicio=0, total=None):
+    if total is None:
+        total = len(pedidos)
+
     filas = []
 
-    for pedido in pedidos:
-        filas.append([
+    for posicion, pedido in enumerate(pedidos, start=inicio):
+        botones = []
+
+        if posicion > 0:
+            botones.append(
+                InlineKeyboardButton(
+                    "⬆️",
+                    callback_data=f"pedido_subir:{pedido['id']}"
+                )
+            )
+
+        if posicion < total - 1:
+            botones.append(
+                InlineKeyboardButton(
+                    "⬇️",
+                    callback_data=f"pedido_bajar:{pedido['id']}"
+                )
+            )
+
+        botones.append(
             InlineKeyboardButton(
                 etiqueta_pedido(pedido),
                 callback_data=f"pedido_entregado:{pedido['id']}"
             )
-        ])
+        )
+
+        filas.append(botones)
 
     filas.append([
         InlineKeyboardButton("➕ Registrar pedido", callback_data="pedido_nuevo"),
@@ -1836,20 +2008,9 @@ def teclado_pedidos(pedidos):
 
     return InlineKeyboardMarkup(filas)
 
+
 def bloques_pedidos_pendientes():
-    pendientes = []
-    vistos = set()
-
-    for pedido in leer_pedidos():
-        if pedido["estado"] != "PENDIENTE":
-            continue
-
-        clave = normalizar_nombre(pedido["cliente"])
-        if clave in vistos:
-            continue
-
-        vistos.add(clave)
-        pendientes.append(pedido)
+    pendientes = pedidos_pendientes_ordenados()
 
     if not pendientes:
         return [(
@@ -1859,8 +2020,9 @@ def bloques_pedidos_pendientes():
 
     bloques = []
     tamano = 8
+    total = len(pendientes)
 
-    for inicio in range(0, len(pendientes), tamano):
+    for inicio in range(0, total, tamano):
         parte = pendientes[inicio:inicio + tamano]
         titulo = (
             "📦 PEDIDOS PENDIENTES\n\n"
@@ -1868,7 +2030,10 @@ def bloques_pedidos_pendientes():
             else "📦 PEDIDOS PENDIENTES (continuación)\n\n"
         )
         bloques.append(
-            (titulo + texto_lista_pedidos(parte), teclado_pedidos(parte))
+            (
+                titulo + texto_lista_pedidos(parte),
+                teclado_pedidos(parte, inicio, total)
+            )
         )
 
     return bloques
