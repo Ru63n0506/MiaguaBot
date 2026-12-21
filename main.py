@@ -1123,10 +1123,56 @@ async def manejar_texto(
         )
         return
 
-    # Si el usuario está corrigiendo un registro
+        # Si el usuario está corrigiendo un registro
     if context.user_data.get("editando"):
         edicion = context.user_data["editando"]
 
+        # Paso 1: se acaba de escribir la cantidad de garrafones
+        if edicion["campo"] == "garrafones":
+            try:
+                valor = int(str(texto).strip())
+            except ValueError:
+                valor = None
+
+            if valor is None or valor <= 0:
+                await mensaje.reply_text(
+                    "❌ Escribe un número entero de garrafones mayor a 0."
+                )
+                return
+
+            edicion["garrafones_nuevo"] = valor
+            edicion["campo"] = "total"
+
+            await mensaje.reply_text("Escribe el total nuevo.")
+            return
+
+        # Paso 2: venía de garrafones, ahora se pide el total
+        if "garrafones_nuevo" in edicion:
+            resultado_total = actualizar_registro(
+                edicion["id"],
+                "total",
+                texto
+            )
+
+            if not resultado_total["ok"]:
+                await mensaje.reply_text(
+                    f"❌ {resultado_total['error']}\n\n"
+                    "Escribe otro total o pulsa un botón del menú para cancelar."
+                )
+                return
+
+            actualizar_registro(
+                edicion["id"],
+                "garrafones",
+                edicion["garrafones_nuevo"]
+            )
+
+            context.user_data["editando"] = None
+
+            await mensaje.reply_text("✅ Edición guardada")
+            return
+
+        # Edición directa de cliente o total
         resultado = actualizar_registro(
             edicion["id"],
             edicion["campo"],
@@ -1315,7 +1361,7 @@ async def manejar_boton(
         context.user_data["editando"] = None
 
         await query.edit_message_text(
-            "✏️ EDITAR\n\n¿Qué quieres corregir?",
+            "✏️ EDITAR",
             reply_markup=teclado_edicion(id_registro)
         )
         return
@@ -1340,23 +1386,14 @@ async def manejar_boton(
             "campo": campo
         }
 
-        if campo == "total":
-            valor_actual = f"${datos['total']:.2f}"
-        elif campo == "cliente":
-            valor_actual = datos["cliente"]
-        else:
-            valor_actual = str(datos["garrafones"])
-
-        ejemplos = {
-            "garrafones": "Escribe la cantidad nueva. Ejemplo: 6",
-            "total": "Escribe el total nuevo. Ejemplo: 120 o 120.50",
-            "cliente": "Escribe el nombre correcto del cliente.",
+        textos = {
+            "garrafones": "Escribe la cantidad nueva.",
+            "total": "Escribe el total nuevo.",
+            "cliente": "Escribe el cliente nuevo.",
         }
 
         await query.edit_message_text(
-            f"✏️ Corrigiendo {campo}\n\n"
-            f"Valor actual: {valor_actual}\n\n"
-            f"{ejemplos.get(campo, 'Escribe el valor nuevo.')}"
+            textos.get(campo, "Escribe el valor nuevo.")
         )
         return
 
