@@ -434,9 +434,210 @@ async def guardar_venta_o_fiado(
             )
             return
 
-        await mensaje.reply_text("💳 ¡Fiado registrado!")
+        await mensaje.reply_text(
+            "💳 ¡Fiado registrado!",
+            reply_markup=teclado_editar(id_venta)
+        )
     else:
-        await mensaje.reply_text("✅ ¡Venta registrada!")
+        await mensaje.reply_text(
+            "✅ ¡Venta registrada!",
+            reply_markup=teclado_editar(id_venta)
+        )
+
+# ==========================================
+# 1.7 EDITAR REGISTRO
+# ==========================================
+
+def buscar_fila_por_id(worksheet, id_registro, columna_id):
+    filas = worksheet.get_all_values()
+
+    for indice, fila in enumerate(filas[1:], start=2):
+        if (
+            len(fila) >= columna_id
+            and fila[columna_id - 1].strip() == str(id_registro).strip()
+        ):
+            return indice
+
+    return None
+
+
+def leer_registro(id_registro):
+    fila_ventas = buscar_fila_por_id(hoja, id_registro, 6)
+    fila_fiados = buscar_fila_por_id(hoja_fiados, id_registro, 1)
+
+    if not fila_ventas and not fila_fiados:
+        return None
+
+    if fila_fiados:
+        fila = list(hoja_fiados.row_values(fila_fiados))
+        fila = fila + [""] * (8 - len(fila))
+
+        return {
+            "id": id_registro,
+            "tipo": "fiado",
+            "fila_ventas": fila_ventas,
+            "fila_fiados": fila_fiados,
+            "fecha": fila[1].strip(),
+            "cliente": fila[2].strip(),
+            "garrafones": int(a_numero(fila[3])),
+            "total": round(a_numero(fila[4]), 2),
+            "pagado": round(a_numero(fila[5]), 2),
+            "estado": fila[6].strip().upper(),
+            "vendedor": fila[7].strip(),
+        }
+
+    fila = list(hoja.row_values(fila_ventas))
+    fila = fila + [""] * (6 - len(fila))
+
+    return {
+        "id": id_registro,
+        "tipo": "venta",
+        "fila_ventas": fila_ventas,
+        "fila_fiados": None,
+        "fecha": fila[0].strip(),
+        "cliente": fila[1].strip(),
+        "garrafones": int(a_numero(fila[2])),
+        "total": round(a_numero(fila[3]), 2),
+        "pagado": 0.0,
+        "estado": "",
+        "vendedor": fila[4].strip(),
+    }
+
+
+def teclado_editar(id_registro):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "✏️ Editar",
+            callback_data=f"editar:{id_registro}"
+        )
+    ]])
+
+
+def teclado_edicion(id_registro):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "Garrafones",
+                callback_data=f"editar_campo:garrafones:{id_registro}"
+            ),
+            InlineKeyboardButton(
+                "Total",
+                callback_data=f"editar_campo:total:{id_registro}"
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "Cliente",
+                callback_data=f"editar_campo:cliente:{id_registro}"
+            ),
+            InlineKeyboardButton(
+                "❌ Cancelar",
+                callback_data=f"editar_cancelar:{id_registro}"
+            ),
+        ],
+    ])
+
+
+def actualizar_registro(id_registro, campo, valor_nuevo):
+    datos = leer_registro(id_registro)
+
+    if not datos:
+        return {"ok": False, "error": "No se encontró ese registro."}
+
+    campo = str(campo).strip().lower()
+
+    # ---------- Garrafones ----------
+    if campo == "garrafones":
+        try:
+            valor = int(str(valor_nuevo).strip())
+        except ValueError:
+            return {"ok": False, "error": "Escribe un número entero de garrafones."}
+
+        if valor <= 0:
+            return {"ok": False, "error": "Los garrafones deben ser mayores a 0."}
+
+        hoja.update_cell(datos["fila_ventas"], 3, valor)
+
+        if datos["fila_fiados"]:
+            hoja_fiados.update_cell(datos["fila_fiados"], 4, valor)
+
+        return {"ok": True, "datos": leer_registro(id_registro)}
+
+    # ---------- Total ----------
+    if campo == "total":
+        limpio = str(valor_nuevo).replace("$", "").replace(",", "").strip()
+
+        try:
+            valor = round(float(limpio), 2)
+        except ValueError:
+            return {"ok": False, "error": "Escribe un total válido. Ejemplo: 100 o 100.50"}
+
+        if valor < 0:
+            return {"ok": False, "error": "El total no puede ser negativo."}
+
+        if datos["tipo"] == "fiado":
+            if valor <= 0:
+                return {"ok": False, "error": "El total de un fiado debe ser mayor a $0."}
+
+            if valor < datos["pagado"] - 0.005:
+                return {
+                    "ok": False,
+                    "error": (
+                        "El total no puede ser menor a lo ya abonado "
+                        f"(${datos['pagado']:.2f})."
+                    )
+                }
+
+        hoja.update_cell(datos["fila_ventas"], 4, valor)
+
+        if datos["fila_fiados"]:
+            hoja_fiados.update_cell(datos["fila_fiados"], 5, valor)
+
+            diferencia = round(valor - datos["total"], 2)
+
+            if diferencia > 0.005:
+                sumar_deuda(datos["cliente"], diferencia)
+            elif diferencia < -0.005:
+                restar_deuda(datos["cliente"], -diferencia)
+
+            restante = round(valor - datos["pagado"], 2)
+            nuevo_estado = "SALDADO" if restante <= 0.005 else "ACTIVO"
+
+            if nuevo_estado != datos["estado"]:
+                hoja_fiados.update_cell(datos["fila_fiados"], 7, nuevo_estado)
+
+        return {"ok": True, "datos": leer_registro(id_registro)}
+
+    # ---------- Cliente ----------
+    if campo == "cliente":
+        nuevo = " ".join(str(valor_nuevo).strip().split())
+
+        if not nuevo:
+            return {"ok": False, "error": "Escribe el nombre del cliente."}
+
+        if normalizar_nombre(nuevo) == normalizar_nombre(datos["cliente"]):
+            return {"ok": False, "error": "Ese es el mismo nombre que ya tiene."}
+
+        restante = round(datos["total"] - datos["pagado"], 2)
+
+        hoja.update_cell(datos["fila_ventas"], 2, nuevo)
+
+        if datos["fila_fiados"]:
+            hoja_fiados.update_cell(datos["fila_fiados"], 3, nuevo)
+
+            if datos["estado"] == "ACTIVO" and restante > 0.005:
+                restar_deuda(datos["cliente"], restante)
+                sumar_deuda(nuevo, restante)
+
+            filas_abonos = hoja_abonos.get_all_values()
+
+            for indice, fila in enumerate(filas_abonos[1:], start=2):
+                if len(fila) > 1 and fila[1].strip() == str(id_registro).strip():
+                    hoja_abonos.update_cell(indice, 3, nuevo)
+
+        return {"ok": True, "datos": leer_registro(id_registro)}
+
+    return {"ok": False, "error": "Campo desconocido."}
 
 # ==========================================
 # 2. CONFIGURACIÓN DEL BOT
@@ -806,6 +1007,7 @@ async def manejar_texto(
         context.user_data["esperando_fecha_corte"] = False
         context.user_data["esperando_pedido"] = False
         context.user_data["pendiente_confirmacion"] = None
+        context.user_data["editando"] = None
 
     # Si el usuario está seleccionando una fecha para el corte
     if (
@@ -919,6 +1121,28 @@ async def manejar_texto(
         await mensaje.reply_text(
             "📦 ¡Pedido registrado!"
         )
+        return
+
+    # Si el usuario está corrigiendo un registro
+    if context.user_data.get("editando"):
+        edicion = context.user_data["editando"]
+
+        resultado = actualizar_registro(
+            edicion["id"],
+            edicion["campo"],
+            texto
+        )
+
+        if not resultado["ok"]:
+            await mensaje.reply_text(
+                f"❌ {resultado['error']}\n\n"
+                "Escribe otro valor o pulsa un botón del menú para cancelar."
+            )
+            return
+
+        context.user_data["editando"] = None
+
+        await mensaje.reply_text("✅ Edición guardada")
         return
 
     # Si el usuario está registrando una venta o un fiado
@@ -1066,6 +1290,75 @@ async def manejar_boton(
     await query.answer()
 
     data = query.data or ""
+
+    # ---------- Cancelar edición ----------
+    if data.startswith("editar_cancelar:"):
+        context.user_data["editando"] = None
+        await query.edit_message_text("Edición cancelada.")
+        return
+
+    # ---------- Abrir el editor de un registro ----------
+    if data.startswith("editar:"):
+        id_registro = data.split(":", 1)[1]
+
+        usuario = update.effective_user
+        if not usuario or usuario.id not in VENDEDORES:
+            await query.edit_message_text("⛔ No tienes un vendedor asignado.")
+            return
+
+        datos = leer_registro(id_registro)
+
+        if not datos:
+            await query.edit_message_text("No se encontró ese registro.")
+            return
+
+        context.user_data["editando"] = None
+
+        await query.edit_message_text(
+            "✏️ EDITAR\n\n¿Qué quieres corregir?",
+            reply_markup=teclado_edicion(id_registro)
+        )
+        return
+
+    # ---------- Elegir qué campo corregir ----------
+    if data.startswith("editar_campo:"):
+        _, campo, id_registro = data.split(":", 2)
+
+        usuario = update.effective_user
+        if not usuario or usuario.id not in VENDEDORES:
+            await query.edit_message_text("⛔ No tienes un vendedor asignado.")
+            return
+
+        datos = leer_registro(id_registro)
+
+        if not datos:
+            await query.edit_message_text("No se encontró ese registro.")
+            return
+
+        context.user_data["editando"] = {
+            "id": id_registro,
+            "campo": campo
+        }
+
+        if campo == "total":
+            valor_actual = f"${datos['total']:.2f}"
+        elif campo == "cliente":
+            valor_actual = datos["cliente"]
+        else:
+            valor_actual = str(datos["garrafones"])
+
+        ejemplos = {
+            "garrafones": "Escribe la cantidad nueva. Ejemplo: 6",
+            "total": "Escribe el total nuevo. Ejemplo: 120 o 120.50",
+            "cliente": "Escribe el nombre correcto del cliente.",
+        }
+
+        await query.edit_message_text(
+            f"✏️ Corrigiendo {campo}\n\n"
+            f"Valor actual: {valor_actual}\n\n"
+            f"{ejemplos.get(campo, 'Escribe el valor nuevo.')}"
+        )
+        return
 
     # ---------- Confirmar / cancelar registro duplicado ----------
     if data in ("duplicado_si", "duplicado_no"):
