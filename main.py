@@ -305,6 +305,151 @@ def registrar_abono(id_fiado, monto, vendedor):
     }
 
 # ==========================================
+# 1.6 VERIFICADOR DE DUPLICADOS
+# ==========================================
+
+def fecha_de_hoy_texto():
+    return datetime.now(ZONA_HORARIA).strftime("%d/%m/%Y")
+
+
+def es_de_hoy(fecha_texto):
+    return str(fecha_texto).strip().startswith(fecha_de_hoy_texto())
+
+
+def _fila_a_duplicado(fila, col_cliente, col_fecha, col_garrafones, col_total, col_vendedor):
+    try:
+        garrafones_hoja = int(float(str(fila[col_garrafones]).replace(",", "") or 0))
+    except (ValueError, TypeError):
+        garrafones_hoja = 0
+
+    try:
+        total_hoja = a_numero(fila[col_total])
+    except (ValueError, TypeError):
+        total_hoja = 0.0
+
+    return {
+        "cliente": fila[col_cliente].strip(),
+        "fecha": fila[col_fecha].strip(),
+        "garrafones": garrafones_hoja,
+        "total": total_hoja,
+        "vendedor": fila[col_vendedor].strip() if len(fila) > col_vendedor else "",
+    }
+
+
+def buscar_duplicado_venta(cliente):
+    objetivo = normalizar_nombre(cliente)
+
+    for fila in hoja.get_all_values()[1:]:
+        fila = list(fila) + [""] * 6
+
+        # Solo registros de hoy
+        if not es_de_hoy(fila[0]):
+            continue
+
+        # Mismo cliente (normalizado)
+        if normalizar_nombre(fila[1]) != objetivo:
+            continue
+
+        return _fila_a_duplicado(fila, 1, 0, 2, 3, 4)
+
+    return None
+
+
+def buscar_duplicado_fiado(cliente):
+    objetivo = normalizar_nombre(cliente)
+
+    for fila in hoja_fiados.get_all_values()[1:]:
+        fila = list(fila) + [""] * 8
+
+        # Solo registros de hoy
+        if not es_de_hoy(fila[1]):
+            continue
+
+        # Mismo cliente (normalizado)
+        if normalizar_nombre(fila[2]) != objetivo:
+            continue
+
+        return _fila_a_duplicado(fila, 2, 1, 3, 4, 7)
+
+    return None
+
+
+def buscar_duplicado(cliente, garrafones=None, total=None, es_fiado=False):
+    if es_fiado:
+        return buscar_duplicado_fiado(cliente)
+    return buscar_duplicado_venta(cliente)
+
+
+def texto_duplicado(duplicado, es_fiado):
+    tipo = "fiado" if es_fiado else "venta"
+
+    return (
+        f"⚠️ Este {tipo} ya ha sido registrado\n\n"
+        f"Cliente: {duplicado['cliente']}\n"
+        f"Garrafones: {duplicado['garrafones']}\n"
+        f"Total: ${duplicado['total']:.2f}\n"
+        f"Fecha: {duplicado['fecha']}\n"
+        f"Vendedor: {duplicado['vendedor']}\n\n"
+        f"¿Estás seguro de registrar otro {tipo}?"
+    )
+
+
+async def guardar_venta_o_fiado(
+    mensaje,
+    cantidad,
+    nombre_cliente,
+    total,
+    nombre_vendedor,
+    es_fiado
+):
+    # Generar fecha e ID de la venta
+    fecha_venta = datetime.now(ZONA_HORARIA)
+    fecha_texto = fecha_venta.strftime("%d/%m/%Y %H:%M:%S")
+    id_venta = generar_id_venta(fecha_venta)
+
+    # Guardar la venta en Google Sheets
+    hoja.append_row([
+        fecha_texto,
+        nombre_cliente,
+        cantidad,
+        total,
+        nombre_vendedor,
+        id_venta
+    ])
+
+    if es_fiado:
+        try:
+            fiado = crear_fiado(
+                id_venta,
+                fecha_texto,
+                nombre_cliente,
+                cantidad,
+                total,
+                nombre_vendedor
+            )
+        except Exception as e:
+            print(f"Error al crear fiado: {e}")
+            await mensaje.reply_text(
+                "❌ No se pudo guardar el fiado. La venta sí quedó registrada.\n"
+                "Avisa al administrador."
+            )
+            return
+
+        await mensaje.reply_text(
+            "💳 ¡Fiado registrado!\n\n"
+            f"Cliente: {fiado['cliente']}\n"
+            f"Garrafones: {fiado['garrafones']}\n"
+            f"Total: ${fiado['total']:.2f}"
+        )
+    else:
+        await mensaje.reply_text(
+            "✅ ¡Venta registrada!\n\n"
+            f"Garrafones: {cantidad}\n"
+            f"Cliente: {nombre_cliente}\n"
+            f"Total: ${total:.2f}"
+        )
+
+# ==========================================
 # 2. CONFIGURACIÓN DEL BOT
 # ==========================================
 
@@ -671,6 +816,7 @@ async def manejar_texto(
         context.user_data["esperando_abono"] = False
         context.user_data["esperando_fecha_corte"] = False
         context.user_data["esperando_pedido"] = False
+        context.user_data["pendiente_confirmacion"] = None
 
     # Si el usuario está seleccionando una fecha para el corte
     if (
@@ -836,62 +982,45 @@ async def manejar_texto(
 
         nombre_vendedor = VENDEDORES[usuario.id]
 
-        # Generar fecha e ID de la venta
-        fecha_venta = datetime.now(ZONA_HORARIA)
-        fecha_texto = fecha_venta.strftime("%d/%m/%Y %H:%M:%S")
-        id_venta = generar_id_venta(fecha_venta)
-
-        # Guardar la venta en Google Sheets
-        hoja.append_row([
-            fecha_texto,
-            nombre_cliente,
-            cantidad,
-            total,
-            nombre_vendedor,
-            id_venta
-        ])
-
         context.user_data["esperando_venta"] = False
         context.user_data["esperando_fiado"] = False
 
-        if es_fiado:
-            try:
-                fiado = crear_fiado(
-                    id_venta,
-                    fecha_texto,
-                    nombre_cliente,
-                    cantidad,
-                    total,
-                    nombre_vendedor
-                )
-            except Exception as e:
-                print(f"Error al crear fiado: {e}")
-                await mensaje.reply_text(
-                    "❌ No se pudo guardar el fiado. La venta sí quedó registrada.\n"
-                    "Avisa al administrador."
-                )
-                return
+        # ---- Verificador de duplicados del día ----
+        duplicado = buscar_duplicado(nombre_cliente, cantidad, total, es_fiado)
+
+        if duplicado:
+            context.user_data["pendiente_confirmacion"] = {
+                "cantidad": cantidad,
+                "cliente": nombre_cliente,
+                "total": total,
+                "es_fiado": es_fiado,
+            }
 
             await mensaje.reply_text(
-                "💳 ¡Fiado registrado!\n\n"
-                f"Cliente: {fiado['cliente']}\n"
-                f"Garrafones: {fiado['garrafones']}\n"
-                f"Total: ${fiado['total']:.2f}"
+                texto_duplicado(duplicado, es_fiado),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✅ Sí, registrar", callback_data="duplicado_si"),
+                    InlineKeyboardButton("❌ No, cancelar", callback_data="duplicado_no"),
+                ]])
             )
-        else:
-            await mensaje.reply_text(
-                "✅ ¡Venta registrada!\n\n"
-                f"Garrafones: {cantidad}\n"
-                f"Cliente: {nombre_cliente}\n"
-                f"Total: ${total:.2f}"
-            )
+            return
 
+        # No hay duplicado: guardar directo
+        await guardar_venta_o_fiado(
+            mensaje,
+            cantidad,
+            nombre_cliente,
+            total,
+            nombre_vendedor,
+            es_fiado
+        )
         return
 
     # Selección de Registrar Venta
     if texto == "Registrar Venta":
         context.user_data["esperando_venta"] = True
         context.user_data["esperando_fiado"] = False
+        context.user_data["pendiente_confirmacion"] = None
 
         await mensaje.reply_text("Registra una venta")
         return
@@ -900,6 +1029,7 @@ async def manejar_texto(
     if texto == "Registrar Fiado":
         context.user_data["esperando_fiado"] = True
         context.user_data["esperando_venta"] = False
+        context.user_data["pendiente_confirmacion"] = None
 
         await mensaje.reply_text("Registra un fiado")
         return
@@ -947,6 +1077,38 @@ async def manejar_boton(
     await query.answer()
 
     data = query.data or ""
+
+    # ---------- Confirmar / cancelar registro duplicado ----------
+    if data in ("duplicado_si", "duplicado_no"):
+        pendiente = context.user_data.get("pendiente_confirmacion")
+        context.user_data["pendiente_confirmacion"] = None
+
+        if not pendiente:
+            await query.edit_message_text("Esa confirmación ya no está vigente.")
+            return
+
+        if data == "duplicado_no":
+            await query.edit_message_text(
+                "❌ Registro cancelado. No se guardó nada."
+            )
+            return
+
+        usuario = update.effective_user
+        if not usuario or usuario.id not in VENDEDORES:
+            await query.edit_message_text("⛔ No tienes un vendedor asignado.")
+            return
+
+        await query.edit_message_text("⏳ Guardando...")
+
+        await guardar_venta_o_fiado(
+            query.message,
+            pendiente["cantidad"],
+            pendiente["cliente"],
+            pendiente["total"],
+            VENDEDORES[usuario.id],
+            pendiente["es_fiado"]
+        )
+        return
 
     # ---------- Elegir un fiado y abonar ----------
     if data.startswith("abonar:"):
@@ -1031,6 +1193,7 @@ async def manejar_boton(
         context.user_data["esperando_abono"] = False
         context.user_data["esperando_fecha_corte"] = False
         context.user_data["esperando_pedido"] = True
+        context.user_data["pendiente_confirmacion"] = None
 
         await query.edit_message_text(
             "📦 REGISTRAR PEDIDO\n\n"
