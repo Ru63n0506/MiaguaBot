@@ -1152,7 +1152,7 @@ async def manejar_texto(
             entrega["garrafones"] = cantidad
             entrega["paso"] = "total"
 
-            await mensaje.reply_text("💲 ¿Cuál fue el total?")
+            await mensaje.reply_text("💲 ?")
             return
 
         # Paso del total
@@ -1179,7 +1179,7 @@ async def manejar_texto(
         context.user_data["esperando_entrega"] = None
 
         if resultado["ok"]:
-            await mensaje.reply_text("✅ Pedido entregado")
+            await mensaje.reply_text("✅ VENTA REGISTRADA")
         else:
             await mensaje.reply_text(f"⚠️ {resultado['error']}")
 
@@ -1750,9 +1750,7 @@ async def manejar_boton(
         }
 
         await query.message.reply_text(
-            "📦 ENTREGAR PEDIDO\n\n"
-            f"Cliente: {pedido['cliente']}\n\n"
-            "¿Cuántos garrafones fueron?",
+            "💧 ?",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton(
                     "❌ Cancelar",
