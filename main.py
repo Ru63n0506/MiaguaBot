@@ -1048,6 +1048,7 @@ async def manejar_texto(
         context.user_data["esperando_pedido"] = False
         context.user_data["pendiente_confirmacion"] = None
         context.user_data["editando"] = None
+        context.user_data["esperando_entrega"] = None
 
     # Si el usuario está seleccionando una fecha para el corte
     if (
@@ -1131,6 +1132,78 @@ async def manejar_texto(
 
             await mensaje.reply_text(respuesta)
             return
+
+    # Si el usuario está capturando la entrega de un pedido
+    if context.user_data.get("esperando_entrega"):
+        entrega = context.user_data["esperando_entrega"]
+
+        if entrega["paso"] == "garrafones":
+            try:
+                cantidad = int(str(texto).strip())
+            except ValueError:
+                cantidad = None
+
+            if cantidad is None or cantidad <= 0:
+                await mensaje.reply_text(
+                    "❌ Escribe un número entero mayor a 0."
+                )
+                return
+
+            entrega["garrafones"] = cantidad
+            entrega["paso"] = "total"
+
+            await mensaje.reply_text("💲 ¿Cuál fue el total?")
+            return
+
+        # Paso del total
+        limpio = str(texto).replace("$", "").replace(",", "").strip()
+
+        try:
+            total = round(float(limpio), 2)
+        except ValueError:
+            total = None
+
+        if total is None or total < 0:
+            await mensaje.reply_text(
+                "❌ Escribe un total válido. Ejemplo: 100 o 100.50"
+            )
+            return
+
+        resultado = registrar_entrega_pedido(
+            entrega["id"],
+            entrega["garrafones"],
+            total,
+            entrega["vendedor"]
+        )
+
+        context.user_data["esperando_entrega"] = None
+
+        if resultado["ok"]:
+            await mensaje.reply_text("✅ Pedido entregado")
+        else:
+            await mensaje.reply_text(f"⚠️ {resultado['error']}")
+
+        # Redibujar la lista de pendientes en el mensaje donde se pulsó el botón
+        bloques = bloques_pedidos_pendientes()
+        primer_texto, primer_teclado = bloques[0]
+
+        try:
+            await context.bot.edit_message_text(
+                chat_id=entrega["chat_id"],
+                message_id=entrega["message_id"],
+                text=primer_texto,
+                reply_markup=primer_teclado
+            )
+        except Exception as e:
+            print(f"No se pudo actualizar la lista de pedidos: {e}")
+
+        for texto_bloque, teclado in bloques[1:]:
+            await context.bot.send_message(
+                chat_id=entrega["chat_id"],
+                text=texto_bloque,
+                reply_markup=teclado
+            )
+        return
 
     # Si el usuario está registrando un pedido
     if context.user_data.get("esperando_pedido"):
@@ -1377,7 +1450,10 @@ async def manejar_boton(
 
     data = query.data or ""
 
-        # ---------- Botón-etiqueta de la pantalla de ordenar ----------
+    # Cualquier botón cancela una captura de entrega en curso
+    context.user_data["esperando_entrega"] = None
+
+    # ---------- Botón-etiqueta de la pantalla de ordenar ----------
     if data == "orden_noop":
         return
 
@@ -1624,24 +1700,66 @@ async def manejar_boton(
         )
         return
 
-    # ---------- Marcar pedido como entregado ----------
+        # ---------- Cancelar entrega ----------
+    if data == "entrega_cancelar":
+        await query.edit_message_text("❌ Entrega cancelada.")
+        return
+
+    # ---------- Iniciar entrega de un pedido ----------
     if data.startswith("pedido_entregado:"):
         id_pedido = data.split(":", 1)[1]
-        resultado = marcar_pedido_entregado(id_pedido)
 
-        if resultado["ok"]:
+        usuario = update.effective_user
+        if not usuario or usuario.id not in VENDEDORES:
             await query.message.reply_text(
-                f"✅ Pedido de {resultado['cliente']} marcado como ENTREGADO."
+                "⛔ Solo los vendedores autorizados pueden entregar pedidos."
             )
-        else:
-            await query.message.reply_text(f"⚠️ {resultado['error']}")
+            return
 
-        bloques = bloques_pedidos_pendientes()
-        primer_texto, primer_teclado = bloques[0]
-        await query.edit_message_text(primer_texto, reply_markup=primer_teclado)
+        pedido = next(
+            (p for p in leer_pedidos() if p["id"] == id_pedido.strip()),
+            None
+        )
 
-        for texto_bloque, teclado in bloques[1:]:
-            await query.message.reply_text(texto_bloque, reply_markup=teclado)
+        if not pedido:
+            await query.message.reply_text("⚠️ No se encontró ese pedido.")
+            return
+
+        if pedido["estado"] != "PENDIENTE":
+            await query.message.reply_text(
+                "⚠️ Ese pedido ya fue marcado como entregado."
+            )
+            return
+
+        context.user_data["esperando_venta"] = False
+        context.user_data["esperando_fiado"] = False
+        context.user_data["esperando_abono"] = False
+        context.user_data["esperando_fecha_corte"] = False
+        context.user_data["esperando_pedido"] = False
+        context.user_data["pendiente_confirmacion"] = None
+        context.user_data["editando"] = None
+
+        context.user_data["esperando_entrega"] = {
+            "id": pedido["id"],
+            "cliente": pedido["cliente"],
+            "paso": "garrafones",
+            "garrafones": None,
+            "vendedor": VENDEDORES[usuario.id],
+            "chat_id": query.message.chat_id,
+            "message_id": query.message.message_id,
+        }
+
+        await query.message.reply_text(
+            "📦 ENTREGAR PEDIDO\n\n"
+            f"Cliente: {pedido['cliente']}\n\n"
+            "¿Cuántos garrafones fueron?",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "❌ Cancelar",
+                    callback_data="entrega_cancelar"
+                )
+            ]])
+        )
         return
 
     # ---------- Historial de pedidos entregados ----------
@@ -1975,20 +2093,61 @@ def mover_pedido(id_pedido, direccion):
 
     return {"ok": True}
 
-def marcar_pedido_entregado(id_pedido):
-    for pedido in leer_pedidos():
-        if pedido["id"] == str(id_pedido).strip():
-            if pedido["estado"] != "PENDIENTE":
-                return {
-                    "ok": False,
-                    "error": "Ese pedido ya fue marcado como entregado."
-                }
+def registrar_entrega_pedido(id_pedido, garrafones, total, vendedor):
+    pedido = next(
+        (p for p in leer_pedidos() if p["id"] == str(id_pedido).strip()),
+        None
+    )
 
-            hoja_pedidos.update_cell(pedido["fila"], 4, "ENTREGADO")
+    if not pedido:
+        return {"ok": False, "error": "No se encontró ese pedido."}
 
-            return {"ok": True, "cliente": pedido["cliente"]}
+    if pedido["estado"] != "PENDIENTE":
+        return {
+            "ok": False,
+            "error": "Ese pedido ya fue marcado como entregado."
+        }
 
-    return {"ok": False, "error": "No se encontró ese pedido."}
+    garrafones = int(garrafones)
+    total = round(float(total), 2)
+
+    if garrafones <= 0:
+        return {"ok": False, "error": "Los garrafones deben ser mayores a 0."}
+
+    if total < 0:
+        return {"ok": False, "error": "El total no puede ser negativo."}
+
+    fecha_venta = datetime.now(ZONA_HORARIA)
+    fecha_texto = fecha_venta.strftime("%d/%m/%Y %H:%M:%S")
+    id_venta = generar_id_venta(fecha_venta)
+
+    try:
+        # 1) Marcar el pedido como entregado
+        hoja_pedidos.update_cell(pedido["fila"], 4, "ENTREGADO")
+
+        # 2) Registrar la venta del día
+        hoja.append_row([
+            fecha_texto,
+            pedido["cliente"],
+            garrafones,
+            total,
+            vendedor,
+            id_venta
+        ])
+    except Exception as e:
+        print(f"Error al registrar entrega: {e}")
+        return {
+            "ok": False,
+            "error": "No se pudo registrar la entrega completa. Avisa al administrador."
+        }
+
+    return {
+        "ok": True,
+        "cliente": pedido["cliente"],
+        "garrafones": garrafones,
+        "total": total,
+        "id_venta": id_venta
+    }
 
 def texto_lista_pedidos(pedidos):
     lineas = []
