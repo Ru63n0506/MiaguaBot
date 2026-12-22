@@ -433,6 +433,43 @@ def texto_duplicado(duplicado, es_fiado):
         f"¿Estás seguro de registrar otro {tipo}?"
     )
 
+# ==========================================
+# 1.6.1 BOTÓN DE EDITAR TEMPORAL (10 MINUTOS)
+# ==========================================
+
+MINUTOS_BOTON_EDITAR = 10
+
+
+def quitar_boton_editar(chat_id, message_id):
+    url = f"https://api.telegram.org/bot{TOKEN_TELEGRAM}/editMessageReplyMarkup"
+
+    datos = json.dumps({
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "reply_markup": {"inline_keyboard": []}
+    }).encode("utf-8")
+
+    try:
+        peticion = urllib.request.Request(
+            url,
+            data=datos,
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(peticion, timeout=15) as respuesta:
+            respuesta.read()
+    except Exception as e:
+        print(f"No se pudo quitar el botón de edición: {e}")
+
+
+def programar_quitar_boton(chat_id, message_id):
+    temporizador = threading.Timer(
+        MINUTOS_BOTON_EDITAR * 60,
+        quitar_boton_editar,
+        args=(chat_id, message_id)
+    )
+    temporizador.daemon = True
+    temporizador.start()
+
 async def guardar_venta_o_fiado(
     mensaje,
     cantidad,
@@ -474,15 +511,17 @@ async def guardar_venta_o_fiado(
             )
             return
 
-        await mensaje.reply_text(
+        enviado = await mensaje.reply_text(
             "💳 ¡Fiado registrado!",
             reply_markup=teclado_editar(id_venta)
         )
     else:
-        await mensaje.reply_text(
+        enviado = await mensaje.reply_text(
             "✅ ¡Venta registrada!",
             reply_markup=teclado_editar(id_venta)
         )
+
+    programar_quitar_boton(enviado.chat_id, enviado.message_id)
 
 # ==========================================
 # 1.7 EDITAR REGISTRO
@@ -1536,6 +1575,21 @@ async def manejar_boton(
 
         if not datos:
             await query.edit_message_text("No se encontró ese registro.")
+            return
+
+        # El botón de editar solo sirve durante los primeros 10 minutos
+        try:
+            fecha_registro = datetime.strptime(
+                datos["fecha"],
+                "%d/%m/%Y %H:%M:%S"
+            )
+            ahora = datetime.now(ZONA_HORARIA).replace(tzinfo=None)
+            minutos = (ahora - fecha_registro).total_seconds() / 60
+        except ValueError:
+            minutos = 0
+
+        if minutos > MINUTOS_BOTON_EDITAR:
+            await query.edit_message_text("⏱️ El botón para editar ya expiró.")
             return
 
         context.user_data["editando"] = None
