@@ -1377,6 +1377,34 @@ async def manejar_boton(
 
     data = query.data or ""
 
+        # ---------- Botón-etiqueta de la pantalla de ordenar ----------
+    if data == "orden_noop":
+        return
+
+    # ---------- Abrir pantalla de ordenar ----------
+    if data == "pedidos_ordenar":
+        pantalla = pantalla_ordenar_pedidos()
+
+        if not pantalla:
+            await query.edit_message_text(
+                "🔀 No hay pedidos pendientes para ordenar.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "⬅️ Volver a pendientes",
+                        callback_data="pedidos_pendientes"
+                    )
+                ]])
+            )
+            return
+
+        texto_pantalla, teclado_pantalla = pantalla
+
+        await query.edit_message_text(
+            texto_pantalla,
+            reply_markup=teclado_pantalla
+        )
+        return
+
     # ---------- Mover pedido arriba / abajo ----------
     if data.startswith("pedido_subir:") or data.startswith("pedido_bajar:"):
         id_pedido = data.split(":", 1)[1]
@@ -1390,15 +1418,27 @@ async def manejar_boton(
 
         if not resultado["ok"]:
             await query.message.reply_text(f"⚠️ {resultado['error']}")
+
+        pantalla = pantalla_ordenar_pedidos()
+
+        if not pantalla:
+            await query.edit_message_text(
+                "🔀 No hay pedidos pendientes para ordenar.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "⬅️ Volver a pendientes",
+                        callback_data="pedidos_pendientes"
+                    )
+                ]])
+            )
             return
 
-        bloques = bloques_pedidos_pendientes()
-        primer_texto, primer_teclado = bloques[0]
+        texto_pantalla, teclado_pantalla = pantalla
 
-        await query.edit_message_text(primer_texto, reply_markup=primer_teclado)
-
-        for texto_bloque, teclado in bloques[1:]:
-            await query.message.reply_text(texto_bloque, reply_markup=teclado)
+        await query.edit_message_text(
+            texto_pantalla,
+            reply_markup=teclado_pantalla
+        )
         return
 
     # ---------- Cancelar edición ----------
@@ -1964,47 +2004,34 @@ def texto_lista_pedidos(pedidos):
     return "\n".join(lineas)
 
 def etiqueta_pedido(pedido):
-    return f"✅ Entregado: {pedido['cliente'][:16]}"
+    return f"✅ Entregado: {pedido['cliente'][:30]}"
 
 
-def teclado_pedidos(pedidos, inicio=0, total=None):
-    if total is None:
-        total = len(pedidos)
-
+def teclado_pedidos(pedidos):
     filas = []
 
-    for posicion, pedido in enumerate(pedidos, start=inicio):
-        botones = []
-
-        if posicion > 0:
-            botones.append(
-                InlineKeyboardButton(
-                    "⬆️",
-                    callback_data=f"pedido_subir:{pedido['id']}"
-                )
-            )
-
-        if posicion < total - 1:
-            botones.append(
-                InlineKeyboardButton(
-                    "⬇️",
-                    callback_data=f"pedido_bajar:{pedido['id']}"
-                )
-            )
-
-        botones.append(
+    for pedido in pedidos:
+        filas.append([
             InlineKeyboardButton(
                 etiqueta_pedido(pedido),
                 callback_data=f"pedido_entregado:{pedido['id']}"
             )
-        )
-
-        filas.append(botones)
+        ])
 
     filas.append([
-        InlineKeyboardButton("➕ Registrar pedido", callback_data="pedido_nuevo"),
-        InlineKeyboardButton("📜 Historial", callback_data="pedidos_historial")
+        InlineKeyboardButton("➕ Registrar pedido", callback_data="pedido_nuevo")
     ])
+
+    fila_inferior = [
+        InlineKeyboardButton("📜 Historial", callback_data="pedidos_historial")
+    ]
+
+    if pedidos:
+        fila_inferior.append(
+            InlineKeyboardButton("🔀 Ordenar", callback_data="pedidos_ordenar")
+        )
+
+    filas.append(fila_inferior)
 
     return InlineKeyboardMarkup(filas)
 
@@ -2032,11 +2059,72 @@ def bloques_pedidos_pendientes():
         bloques.append(
             (
                 titulo + texto_lista_pedidos(parte),
-                teclado_pedidos(parte, inicio, total)
+                teclado_pedidos(parte)
             )
         )
 
     return bloques
+
+def texto_ordenar_pedidos(pendientes):
+    lineas = ["🔀 ORDENAR PEDIDOS\n"]
+
+    for posicion, pedido in enumerate(pendientes, start=1):
+        lineas.append(f"{posicion}. {pedido['cliente']}")
+
+    lineas.append("\nUsa ⬆️ ⬇️ para cambiar el orden.")
+
+    return "\n".join(lineas)
+
+
+def teclado_ordenar_pedidos(pendientes):
+    filas = []
+    total = len(pendientes)
+
+    for posicion, pedido in enumerate(pendientes):
+        botones = []
+
+        if posicion > 0:
+            botones.append(
+                InlineKeyboardButton(
+                    "⬆️",
+                    callback_data=f"pedido_subir:{pedido['id']}"
+                )
+            )
+
+        if posicion < total - 1:
+            botones.append(
+                InlineKeyboardButton(
+                    "⬇️",
+                    callback_data=f"pedido_bajar:{pedido['id']}"
+                )
+            )
+
+        botones.append(
+            InlineKeyboardButton(
+                pedido["cliente"],
+                callback_data="orden_noop"
+            )
+        )
+
+        filas.append(botones)
+
+    filas.append([
+        InlineKeyboardButton("✅ Listo", callback_data="pedidos_pendientes")
+    ])
+
+    return InlineKeyboardMarkup(filas)
+
+
+def pantalla_ordenar_pedidos():
+    pendientes = pedidos_pendientes_ordenados()
+
+    if not pendientes:
+        return None
+
+    return (
+        texto_ordenar_pedidos(pendientes),
+        teclado_ordenar_pedidos(pendientes)
+    )
 
 def texto_historial_pedidos(pedidos):
     lineas = ["📜 HISTORIAL DE PEDIDOS\n"]
