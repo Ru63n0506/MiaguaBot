@@ -815,7 +815,7 @@ async def send_welcome(
     teclado = [
         ["Registrar Venta", "Registrar Fiado"],
         ["Consultar Ventas", "Consultar Fiados"],
-        ["Pedidos"],
+        ["Pedidos", "Registrar Pedido"],
         ["Corte del Día", "Corte de otro día"],
     ]
 
@@ -1421,6 +1421,23 @@ async def manejar_texto(
         await menu_pedidos(update, context)
         return
 
+    if texto == "Registrar Pedido":
+        usuario = update.effective_user
+
+        if not usuario or usuario.id not in VENDEDORES:
+            await mensaje.reply_text(
+                "⛔ Solo los vendedores autorizados pueden registrar pedidos."
+            )
+            return
+
+        context.user_data["esperando_pedido"] = True
+
+        await mensaje.reply_text(
+            "📦 REGISTRAR PEDIDO\n\n"
+            "Escribe el nombre del cliente."
+        )
+        return
+
 # ==========================================
 # 5.5 BOTONES INLINE (CALLBACKS)
 # ==========================================
@@ -1680,29 +1697,6 @@ async def manejar_boton(
 
         return
 
-        # ---------- Registrar pedido ----------
-    if data == "pedido_nuevo":
-        usuario = update.effective_user
-
-        if not usuario or usuario.id not in VENDEDORES:
-            await query.message.reply_text(
-                "⛔ Solo los vendedores autorizados pueden registrar pedidos."
-            )
-            return
-
-        context.user_data["esperando_venta"] = False
-        context.user_data["esperando_fiado"] = False
-        context.user_data["esperando_abono"] = False
-        context.user_data["esperando_fecha_corte"] = False
-        context.user_data["esperando_pedido"] = True
-        context.user_data["pendiente_confirmacion"] = None
-
-        await query.edit_message_text(
-            "📦 REGISTRAR PEDIDO\n\n"
-            "Escribe el nombre del cliente."
-        )
-        return
-
         # ---------- Cancelar entrega ----------
     if data == "entrega_cancelar":
         await query.edit_message_text("❌ Entrega cancelada.")
@@ -1784,6 +1778,7 @@ BOTONES_MENU = {
     "Consultar Ventas",
     "Consultar Fiados",
     "Pedidos",
+    "Registrar Pedido",
     "Corte del Día",
     "Corte de otro día"
 }
@@ -2145,14 +2140,13 @@ def teclado_pedidos(pedidos):
             )
         ])
 
-    filas.append([
-        InlineKeyboardButton("➕ Registrar pedido", callback_data="pedido_nuevo")
-    ])
-
     if pedidos:
         filas.append([
             InlineKeyboardButton("🔀 Ordenar", callback_data="pedidos_ordenar")
         ])
+
+    if not filas:
+        return None
 
     return InlineKeyboardMarkup(filas)
 
