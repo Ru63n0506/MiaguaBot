@@ -819,6 +819,13 @@ async def send_welcome(
         ["Corte del Día", "Corte de otro día"],
     ]
 
+    teclado = [
+        ["Registrar Pedido", "Registrar Fiado"],
+        ["Registrar Venta", "Pedídos"],
+        ["Consultar Ventas", "Consultar Fiados"],
+        ["Corte del Día", "Corte de otro día"],
+    ]
+
     menu = ReplyKeyboardMarkup(
         teclado,
         resize_keyboard=True
