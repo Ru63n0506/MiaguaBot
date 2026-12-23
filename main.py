@@ -813,13 +813,6 @@ async def send_welcome(
 ):
 
     teclado = [
-        ["Registrar Venta", "Registrar Fiado"],
-        ["Consultar Ventas", "Consultar Fiados"],
-        ["Pedidos", "Registrar Pedido"],
-        ["Corte del Día", "Corte de otro día"],
-    ]
-
-    teclado = [
         ["Registrar Pedido", "Registrar Fiado"],
         ["Registrar Venta", "Pedídos"],
         ["Consultar Ventas", "Consultar Fiados"],
