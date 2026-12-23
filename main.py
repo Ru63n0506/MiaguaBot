@@ -5,7 +5,7 @@ import threading
 import time
 import urllib.request
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import uuid;
 import unicodedata
@@ -2248,6 +2248,169 @@ async def menu_pedidos(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await mensaje.reply_text(texto_bloque, reply_markup=teclado)
 
 # ==========================================
+# 5.7 AVISO MATUTINO
+# ==========================================
+
+HORA_AVISO_MANANA = 8
+HORAS_ANTES_DE_BORRAR_AVISO = 5
+
+ultimo_aviso_manana = None
+
+
+def resumen_ventas_ayer(ayer):
+    cantidad_ventas = 0
+    total_garrafones = 0
+    total_dinero = 0.0
+
+    for venta in hoja.get_all_records():
+        try:
+            fecha_venta = datetime.strptime(
+                str(venta.get("Fecha", "")).strip(),
+                "%d/%m/%Y %H:%M:%S"
+            ).date()
+        except ValueError:
+            continue
+
+        if fecha_venta != ayer:
+            continue
+
+        cantidad_ventas += 1
+        total_garrafones += int(a_numero(venta.get("Garrafones", 0)))
+        total_dinero += a_numero(venta.get("Total", 0))
+
+    return cantidad_ventas, total_garrafones, total_dinero
+
+
+def texto_aviso_manana():
+    ahora = datetime.now(ZONA_HORARIA)
+    ayer = (ahora - timedelta(days=1)).date()
+
+    cantidad_ventas, total_garrafones, total_dinero = resumen_ventas_ayer(ayer)
+
+    if cantidad_ventas == 1:
+        ventas_texto = "1 venta"
+    else:
+        ventas_texto = f"{cantidad_ventas} ventas"
+
+    fiados_activos = [
+        fiado for fiado in leer_fiados()
+        if fiado["estado"] != "SALDADO"
+    ]
+    saldo_fiados = sum(
+        fiado["total"] - fiado["pagado"] for fiado in fiados_activos
+    )
+
+    pedidos_pendientes = len(pedidos_pendientes_ordenados())
+
+    return "\n".join([
+        "☀️ ¡Buen día!",
+        "",
+        f"📅 {ahora.strftime('%d/%m/%Y')}",
+        (
+            f"🧾 Ayer: {ventas_texto} · "
+            f"{total_garrafones} 💧 · ${total_dinero:,.2f}"
+        ),
+        (
+            f"💳 Fiados activos: {len(fiados_activos)} · "
+            f"${saldo_fiados:,.2f}"
+        ),
+        f"📦 Pedidos pendientes: {pedidos_pendientes}",
+    ])
+
+
+def enviar_mensaje_telegram(chat_id, texto):
+    url = f"https://api.telegram.org/bot{TOKEN_TELEGRAM}/sendMessage"
+
+    datos = json.dumps({
+        "chat_id": chat_id,
+        "text": texto
+    }).encode("utf-8")
+
+    peticion = urllib.request.Request(
+        url,
+        data=datos,
+        headers={"Content-Type": "application/json"}
+    )
+
+    with urllib.request.urlopen(peticion, timeout=15) as respuesta:
+        contenido = json.loads(respuesta.read().decode("utf-8"))
+
+    if not contenido.get("ok"):
+        raise Exception(
+            contenido.get("description", "Telegram rechazó el mensaje.")
+        )
+
+    return contenido.get("result", {}).get("message_id")
+
+
+def borrar_mensaje_telegram(chat_id, message_id):
+    url = f"https://api.telegram.org/bot{TOKEN_TELEGRAM}/deleteMessage"
+
+    datos = json.dumps({
+        "chat_id": chat_id,
+        "message_id": message_id
+    }).encode("utf-8")
+
+    try:
+        peticion = urllib.request.Request(
+            url,
+            data=datos,
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(peticion, timeout=15) as respuesta:
+            respuesta.read()
+    except Exception as e:
+        print(f"No se pudo borrar el aviso matutino: {e}", flush=True)
+
+
+def programar_borrado_aviso(chat_id, message_id):
+    temporizador = threading.Timer(
+        HORAS_ANTES_DE_BORRAR_AVISO * 3600,
+        borrar_mensaje_telegram,
+        args=(chat_id, message_id)
+    )
+    temporizador.daemon = True
+    temporizador.start()
+
+
+def enviar_aviso_manana():
+    try:
+        texto = texto_aviso_manana()
+    except Exception as e:
+        print(f"No se pudo armar el aviso matutino: {e}", flush=True)
+        return
+
+    for usuario_id in list(USUARIOS_AUTORIZADOS):
+        try:
+            message_id = enviar_mensaje_telegram(usuario_id, texto)
+
+            if message_id:
+                programar_borrado_aviso(usuario_id, message_id)
+        except Exception as e:
+            print(
+                f"No se pudo enviar el aviso matutino a {usuario_id}: {e}",
+                flush=True
+            )
+
+
+def bucle_aviso_manana():
+    global ultimo_aviso_manana
+
+    while True:
+        try:
+            ahora = datetime.now(ZONA_HORARIA)
+            hoy = ahora.strftime("%d/%m/%Y")
+
+            if ahora.hour >= HORA_AVISO_MANANA and ultimo_aviso_manana != hoy:
+                ultimo_aviso_manana = hoy
+                enviar_aviso_manana()
+
+        except Exception as e:
+            print(f"Error en el aviso matutino: {e}", flush=True)
+
+        time.sleep(30)
+
+# ==========================================
 # 6. INICIALIZACIÓN DEL BOT
 # ==========================================
 
@@ -2256,6 +2419,10 @@ def main():
     hilo_ping = threading.Thread(target=mantener_despierto, daemon=True)
     hilo_ping.start()
     print("Hilo de auto-ping iniciado correctamente.")
+
+    hilo_aviso = threading.Thread(target=bucle_aviso_manana, daemon=True)
+    hilo_aviso.start()
+    print("Hilo de aviso matutino iniciado correctamente.")
 
     application = (
         Application.builder()
