@@ -815,7 +815,7 @@ async def send_welcome(
     teclado = [
         ["Registrar Venta", "Registrar Fiado"],
         ["Consultar Ventas", "Consultar Fiados"],
-        ["Pedidos", "Clientes"],
+        ["Pedidos"],
         ["Corte del Día", "Corte de otro día"],
     ]
 
@@ -996,53 +996,6 @@ async def corte_del_dia(
         f"💧 Garrafones: {total_garrafones}\n"
         f"💰 Dinero: ${total_dinero:,.2f} MXN"
     )
-
-    await mensaje.reply_text(respuesta)
-
-# ==========================================
-# * Clientes
-# ==========================================
-
-async def consultar_clientes(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    mensaje = update.effective_message
-
-    # Obtener las ventas registradas en Google Sheets
-    registros = hoja.get_all_records()
-
-    if not registros:
-        await mensaje.reply_text(
-            "Todavía no hay clientes registrados."
-        )
-        return
-
-    # Obtener los nombres sin repetirlos
-    clientes = set()
-
-    for venta in registros:
-        nombre = str(venta.get("Cliente", "")).strip()
-
-        if nombre:
-            clientes.add(nombre)
-
-    if not clientes:
-        await mensaje.reply_text(
-            "Todavía no hay clientes registrados."
-        )
-        return
-
-    # Ordenar los nombres alfabéticamente
-    clientes_ordenados = sorted(
-        clientes,
-        key=str.casefold
-    )
-
-    respuesta = (
-        f"👥 CLIENTES REGISTRADOS\n\n"
-        f"Total de clientes: {len(clientes_ordenados)}\n\n"
-    )
-
-    for numero, nombre in enumerate(clientes_ordenados, start=1):
-        respuesta += f"{numero}. {nombre}\n"
 
     await mensaje.reply_text(respuesta)
 
@@ -1460,10 +1413,6 @@ async def manejar_texto(
         await solicitar_corte_fecha(update, context)
         return
 
-    if texto == "Clientes":
-        await consultar_clientes(update, context)
-        return
-
     if texto == "Consultar Fiados":
         await menu_fiados(update, context)
         return
@@ -1814,37 +1763,6 @@ async def manejar_boton(
         )
         return
 
-    # ---------- Historial de pedidos entregados ----------
-    if data == "pedidos_historial":
-        boton_volver = InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "⬅️ Volver a pendientes",
-                callback_data="pedidos_pendientes"
-            )
-        ]])
-
-        entregados = [
-            p for p in leer_pedidos() if p["estado"] == "ENTREGADO"
-        ]
-
-        if not entregados:
-            await query.edit_message_text(
-                "📜 HISTORIAL DE PEDIDOS\n\n"
-                "Todavía no hay pedidos entregados.",
-                reply_markup=boton_volver
-            )
-            return
-
-        # Mostrar los más recientes primero
-        entregados.reverse()
-
-        partes = partir_texto(texto_historial_pedidos(entregados))
-        await query.edit_message_text(partes[0], reply_markup=boton_volver)
-
-        for parte in partes[1:]:
-            await query.message.reply_text(parte)
-        return
-
     # ---------- Volver a pendientes ----------
     if data == "pedidos_pendientes":
         bloques = bloques_pedidos_pendientes()
@@ -1867,8 +1785,7 @@ BOTONES_MENU = {
     "Consultar Fiados",
     "Pedidos",
     "Corte del Día",
-    "Corte de otro día",
-    "Clientes",
+    "Corte de otro día"
 }
 
 def leer_fiados():
@@ -2217,7 +2134,6 @@ def texto_lista_pedidos(pedidos):
 def etiqueta_pedido(pedido):
     return f"✅ Entregado: {pedido['cliente'][:30]}"
 
-
 def teclado_pedidos(pedidos):
     filas = []
 
@@ -2233,19 +2149,12 @@ def teclado_pedidos(pedidos):
         InlineKeyboardButton("➕ Registrar pedido", callback_data="pedido_nuevo")
     ])
 
-    fila_inferior = [
-        InlineKeyboardButton("📜 Historial", callback_data="pedidos_historial")
-    ]
-
     if pedidos:
-        fila_inferior.append(
+        filas.append([
             InlineKeyboardButton("🔀 Ordenar", callback_data="pedidos_ordenar")
-        )
-
-    filas.append(fila_inferior)
+        ])
 
     return InlineKeyboardMarkup(filas)
-
 
 def bloques_pedidos_pendientes():
     pendientes = pedidos_pendientes_ordenados()
@@ -2336,20 +2245,6 @@ def pantalla_ordenar_pedidos():
         texto_ordenar_pedidos(pendientes),
         teclado_ordenar_pedidos(pendientes)
     )
-
-def texto_historial_pedidos(pedidos):
-    lineas = ["📜 HISTORIAL DE PEDIDOS\n"]
-
-    for pedido in pedidos:
-        lineas.append(
-            f"👤 {pedido['cliente']}\n"
-            f"📅 {pedido['fecha']}\n"
-            f"📌 {pedido['estado']}\n"
-            f"📝 Registrado por: {pedido['vendedor']}\n"
-            "━━━━━━━━━━━━━━"
-        )
-
-    return "\n".join(lineas)
 
 async def menu_pedidos(update: Update, context: ContextTypes.DEFAULT_TYPE):
     mensaje = update.effective_message
